@@ -16,7 +16,7 @@
 
 - **Local and NAS libraries** · Add local folders, SMB, WebDAV, or Alist. You can also connect to Jellyfin, Emby, and Plex.
 - **Posters and episodes** · Browse artwork and cast, manage favorites, pick episodes by season, and resume where you left off.
-- **Media playback** · AVFoundation and libmpv support formats including MKV, selectable audio and subtitle tracks, HDR10 / HLG, and AirPlay for compatible videos.
+- **Media playback** · AVFoundation and libmpv support MKV, selectable audio and subtitle tracks, HDR10 / HLG, direct Dolby Vision Profile 5 playback, and AirPlay for compatible videos.
 
 ## Downloads and builds
 
@@ -25,7 +25,9 @@ See [GitHub Releases](https://github.com/superzhang/Velun/releases) for download
 To run from source, install Xcode and Homebrew:
 
 ```sh
-brew install mpv ffmpeg rclone
+brew install mpv ffmpeg rclone meson ninja
+bash scripts/build-mpv.sh
+export LUMA_MPV_PREFIX="$PWD/.build/velun-mpv"
 swift run
 swift test
 ```

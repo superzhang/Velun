@@ -11,8 +11,9 @@ final class MPVGLResources: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var renderer: UnsafeMutableRawPointer?
     private var resourcesReleased = false
-    init?(handle: UnsafeMutableRawPointer) {
-        let base: [CGLPixelFormatAttribute] = [kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(rawValue: UInt32(kCGLOGLPVersion_3_2_Core.rawValue)), kCGLPFAAccelerated]
+    init?(handle: UnsafeMutableRawPointer, reshapeDolbyVision: Bool) {
+        let profile = reshapeDolbyVision ? kCGLOGLPVersion_GL4_Core : kCGLOGLPVersion_3_2_Core
+        let base: [CGLPixelFormatAttribute] = [kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(rawValue: UInt32(profile.rawValue)), kCGLPFAAccelerated]
         func choose(_ float: Bool) -> CGLPixelFormatObj? {
             var format: CGLPixelFormatObj?; var count: GLint = 0
             var attributes = base + (float ? [kCGLPFAColorSize, CGLPixelFormatAttribute(rawValue: 64), kCGLPFAColorFloat, kCGLPFAAlphaSize, CGLPixelFormatAttribute(rawValue: 16)] : [kCGLPFAColorSize, CGLPixelFormatAttribute(rawValue: 24), kCGLPFAAlphaSize, CGLPixelFormatAttribute(rawValue: 8)])
@@ -26,7 +27,7 @@ final class MPVGLResources: @unchecked Sendable {
         guard CGLCreateContext(format, nil, &created) == kCGLNoError, let created else { CGLDestroyPixelFormat(format); return nil }
         pixelFormat = format; context = created; floating = high != nil
         let previous = CGLGetCurrentContext(); CGLSetCurrentContext(created)
-        renderer = luma_render_create(handle)
+        renderer = luma_render_create(handle, reshapeDolbyVision ? 1 : 0)
         CGLSetCurrentContext(previous)
         guard renderer != nil else {
             CGLDestroyContext(created); CGLDestroyPixelFormat(format); resourcesReleased = true

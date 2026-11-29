@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Copy recursive Homebrew dylibs into the app and remove absolute dependencies."""
+"""Copy third-party dylibs into the app and verify the bundled dependency graph."""
 from pathlib import Path
-import subprocess, shutil, sys, json, plistlib
+import subprocess, shutil, sys, json, plistlib, os
 app = Path(sys.argv[1]).resolve()
+mpv_prefix = Path(os.environ.get('LUMA_MPV_PREFIX', '/opt/homebrew')).resolve()
 frameworks = app / 'Contents/Frameworks'
 frameworks.mkdir(parents=True, exist_ok=True)
 with (app / 'Contents/Info.plist').open('rb') as info:
@@ -11,7 +12,9 @@ seen = {}
 inventory = []
 def run(*args): return subprocess.check_output(args, text=True)
 def dependencies(file):
-    return [line.strip().split(' (')[0] for line in run('otool', '-L', str(file)).splitlines()[1:]]
+    # otool lists LC_ID_DYLIB before the actual dependencies of a dynamic library.
+    first_dependency = 2 if file.suffix == '.dylib' else 1
+    return [line.strip().split(' (')[0] for line in run('otool', '-L', str(file)).splitlines()[first_dependency:]]
 def copy_library(path):
     source = Path(path)
     name = source.name
@@ -23,6 +26,10 @@ def copy_library(path):
     shutil.copy2(source, target)
     target.chmod(0o755)
     inventory.append({'file': name, 'source': str(source.resolve())})
+    if source.resolve().is_relative_to(mpv_prefix / 'lib') and name.startswith('libmpv.'):
+        license_source = mpv_prefix / 'share/licenses/mpv'
+        if license_source.is_dir():
+            shutil.copytree(license_source, app / 'Contents/Resources/ThirdParty/mpv', dirs_exist_ok=True)
     # Preserve license files. Installation receipts can contain local user paths.
     parts = source.resolve().parts
     if 'Cellar' in parts:
@@ -37,20 +44,39 @@ def copy_library(path):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(candidate, destination)
     subprocess.run(['install_name_tool','-id','@rpath/'+name,str(target)],check=True)
-    rewrite(target, False)
+    rewrite(target, source)
     return target
-def rewrite(file, executable):
+
+def rewrite(file, original=None):
     for dep in dependencies(file):
-        if dep.startswith('/opt/homebrew/'):
-            copy_library(dep)
-            replacement = ('@executable_path/../Frameworks/' if executable else '@loader_path/') + Path(dep).name
+        source = Path(dep)
+        if dep.startswith('@rpath/'):
+            relative = Path(dep.removeprefix('@rpath/'))
+            roots = [mpv_prefix / 'lib', Path('/opt/homebrew/lib')]
+            if original is not None:
+                roots.insert(0, original.resolve().parent)
+            source = next((root / relative for root in roots if (root / relative).is_file()), None)
+            if source is None:
+                raise RuntimeError(f'Cannot resolve {dep} required by {file.name}')
+        if source.is_relative_to('/opt/homebrew') or source.is_relative_to(mpv_prefix / 'lib'):
+            library = copy_library(source)
+            prefix = '@executable_path/../Frameworks/' if original is None else '@loader_path/'
+            replacement = prefix + library.name
             subprocess.run(['install_name_tool','-change',dep,replacement,str(file)],check=True,stderr=subprocess.DEVNULL)
-rewrite(main, True)
-helpers = [app / "Contents/Helpers" / name for name in ("ffmpeg", "ffprobe")]
+
+rewrite(main)
+helpers = [app / "Contents/Helpers" / name for name in ("ffmpeg", "ffprobe", "rclone")]
 for helper in helpers:
-    rewrite(helper, True)
-# No absolute Homebrew paths are allowed in load commands.
+    rewrite(helper)
+
 for file in [main, *helpers, *frameworks.glob('*.dylib')]:
-    assert not any(dep.startswith('/opt/homebrew/') for dep in dependencies(file)), file
+    for dep in dependencies(file):
+        if dep.startswith(('/System/Library/', '/usr/lib/')):
+            continue
+        if dep.startswith(('@loader_path/', '@executable_path/')):
+            target = (file.parent / dep.split('/', 1)[1]).resolve()
+            if target.is_relative_to(frameworks) and target.is_file():
+                continue
+        raise RuntimeError(f'Unbundled dependency {dep} required by {file.name}')
 (app / 'Contents/Resources/ThirdParty-libraries.json').write_text(json.dumps(inventory,indent=2))
 print(f'Bundled {len(seen)} dynamic libraries')

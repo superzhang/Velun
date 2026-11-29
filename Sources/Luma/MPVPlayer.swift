@@ -32,6 +32,7 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     private(set) var outputChannels = ""
     private(set) var outputAudioFormat = ""
     private(set) var dolbyVisionProfile = 0
+    let reshapeDolbyVision: Bool
     var hdrOutputActive = false
     var hdrMode: HDRPlaybackMode { initialOptions.hdrMode }
     var hdrOutputDescription: String {
@@ -43,8 +44,10 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     private(set) var subtitleDelay = 0.0
     private var appliedBoost: Int?
     private var appliedProperties: [String: String] = [:]
-    private var controlsVisible = true
     private var subtitlePosition = 100.0
+    private var subtitleControlInset: CGFloat = 0
+    private var subtitleViewportHeight: CGFloat = 0
+    private var appliedSubtitlePosition: Double?
     private let initialPaused: Bool
     private var initialOptions: PlayerOptions
     var decoder = ""
@@ -69,10 +72,12 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     private let indexedSubtitles: [String]
     init(url: URL, resume: Double, options: PlayerOptions = PlayerOptions(), paused: Bool = false,
          externalSubtitles: [URL] = [], memory: EnhancedPlaybackMemory = EnhancedPlaybackMemory(),
-         headless: Bool = false, memoryChanged: @escaping (EnhancedPlaybackMemory) -> Void = { _ in }) {
+         headless: Bool = false, reshapeDolbyVision: Bool = false,
+         memoryChanged: @escaping (EnhancedPlaybackMemory) -> Void = { _ in }) {
         self.url = url; self.resume = resume; initialOptions = options; initialPaused = paused
         self.memory = memory
         self.memoryChanged = memoryChanged
+        self.reshapeDolbyVision = reshapeDolbyVision
         indexedSubtitles = externalSubtitles.map { $0.isFileURL ? $0.path : $0.absoluteString }
         var subtitles = externalSubtitles
         if case .track(let reference) = memory.subtitles, let local = reference.localSubtitleURL, local.isFileURL,
@@ -89,6 +94,12 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     }
     func start() {
         guard let handle else { return }
+        if reshapeDolbyVision {
+            // VideoToolbox's OpenGL interop uses rectangle textures that gpu-next's scaler cannot sample on macOS.
+            set("hwdec", "videotoolbox-copy")
+            // Composite glyphs and outlines before uploading the subtitle texture to gpu-next.
+            set("force-rgba-osd-rendering", "yes")
+        }
         apply(initialOptions)
         applySubtitleDelay(memory.subtitleDelay ?? 0)
         if memory.subtitles == .off { set("sid", "no") }
@@ -234,8 +245,23 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
         updateSubtitlePosition()
         surface?.updateHDROutput()
     }
-    func setControlsVisible(_ visible: Bool) { controlsVisible = visible; updateSubtitlePosition() }
-    private func updateSubtitlePosition() { set("sub-pos", String(controlsVisible ? min(80, subtitlePosition) : subtitlePosition)) }
+    func setSubtitleControlInset(_ inset: CGFloat) {
+        subtitleControlInset = inset
+        updateSubtitlePosition()
+    }
+
+    func setSubtitleViewportHeight(_ height: CGFloat) {
+        subtitleViewportHeight = height
+        updateSubtitlePosition()
+    }
+
+    private func updateSubtitlePosition() {
+        let inset = subtitleViewportHeight > 0 ? 100 * subtitleControlInset / subtitleViewportHeight : 0
+        let position = min(subtitlePosition, max(0, 100 - Double(inset)).rounded(.down))
+        guard appliedSubtitlePosition != position else { return }
+        appliedSubtitlePosition = position
+        set("sub-pos", String(position))
+    }
     func setAudioBoost(_ gain: Int) {
         let gain = initialOptions.audioMode == .passthrough ? 0 : gain
         guard appliedBoost != gain else { return }; appliedBoost = gain
@@ -257,6 +283,7 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
         if name == "aid" { selectedAudio = value }
         if name == "sid" { requestedSubtitle = value; selectedSubtitle = value }
         if name == "volume", let number = Double(value) { volume = number; UserDefaults.standard.set(number, forKey: "playback.volume") }
+        if name == "pause" { paused = value == "yes" }
         if let handle { _ = luma_set(handle, name, value) }
     }
     func command(_ name: String, _ value: String, _ second: String? = nil) {
@@ -294,7 +321,8 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     private var outputPlan: HDROutputPlan?
     private var screenObservers: [NSObjectProtocol] = []
     init?(engine: MPVEngine) {
-        guard let handle = engine.handle, let resources = MPVGLResources(handle: handle) else { return nil }
+        guard let handle = engine.handle,
+              let resources = MPVGLResources(handle: handle, reshapeDolbyVision: engine.reshapeDolbyVision) else { return nil }
         self.engine = engine
         videoLayer = MPVColorLayer(resources: resources)
         super.init(frame: .zero)
@@ -324,6 +352,7 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     override func layout() {
         super.layout()
         videoLayer.frame = bounds; videoLayer.setNeedsDisplay()
+        engine.setSubtitleViewportHeight(bounds.height)
     }
     func prepareOpenGL() {
         guard !started else { return }; started = true
@@ -384,7 +413,9 @@ struct MPVSurface: NSViewRepresentable {
     let engine: MPVEngine
     func makeNSView(context: Context) -> NSView {
         if let view = MPVSurfaceView(engine: engine) { return view }
-        engine.error = "无法创建 OpenGL 视频窗口。"
+        if engine.error == nil {
+            engine.error = engine.reshapeDolbyVision ? "无法初始化支持 Dolby Vision 的视频渲染器。" : "无法创建 OpenGL 视频窗口。"
+        }
         return NSView()
     }
     func updateNSView(_ nsView: NSView, context: Context) { }

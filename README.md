@@ -16,7 +16,7 @@
 
 - **本地与 NAS 片库** · 添加本地文件夹、SMB、WebDAV 或 Alist，也支持连接 Jellyfin、Emby 和 Plex。
 - **海报墙与剧集** · 查看海报和演职员信息、收藏、按季选集、保存观看进度和续播。
-- **多格式播放** · 使用 AVFoundation 和 libmpv，支持 MKV、音轨与字幕选择、HDR10 / HLG，以及兼容片源的 AirPlay。
+- **多格式播放** · 使用 AVFoundation 和 libmpv，支持 MKV、音轨与字幕选择、HDR10 / HLG、Dolby Vision Profile 5 原文件播放，以及兼容片源的 AirPlay。
 
 ## 下载与构建
 
@@ -25,7 +25,9 @@
 从源码运行需要 Xcode 和 Homebrew：
 
 ```sh
-brew install mpv ffmpeg rclone
+brew install mpv ffmpeg rclone meson ninja
+bash scripts/build-mpv.sh
+export LUMA_MPV_PREFIX="$PWD/.build/velun-mpv"
 swift run
 swift test
 ```

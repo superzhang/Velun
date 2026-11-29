@@ -9,7 +9,7 @@ int luma_set(void *player, const char *name, const char *value);
 char *luma_get(void *player, const char *name);
 void luma_free(void *value);
 int luma_event(void *player, double *number, const char **error);
-void *luma_render_create(void *player);
+void *luma_render_create(void *player, int reshape_dolby_vision);
 void luma_render(void *render, int width, int height, int floating_point, int framebuffer);
 void luma_render_free(void *render);
 

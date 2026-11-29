@@ -15,10 +15,10 @@ No changes made to the logo.
 
 # libmpv / FFmpeg and codec dependencies
 
-libmpv 0.42.0 is obtained from the official Homebrew core formula. The default mpv build is GPL-2.0-or-later; FFmpeg and other dependencies have their own licenses. The C bridge uses libmpv's ISC-licensed client API. The app copies installed dependency license files into Resources/ThirdParty and records bundled library filenames and Homebrew versions in Resources/ThirdParty-libraries.json.
+The app build compiles libmpv from the upstream revision pinned in `scripts/build-mpv.sh` and applies `scripts/mpv-macos-subtitle-upload.patch` for macOS OpenGL subtitle uploads. The source build can also link the Homebrew version of libmpv. The default mpv build is GPL-2.0-or-later. FFmpeg and other dependencies have their own licenses. The C bridge uses libmpv's ISC-licensed client API. The app copies installed dependency license files into Resources/ThirdParty and records bundled libraries in Resources/ThirdParty-libraries.json.
 
 Sources and build instructions:
-- https://github.com/mpv-player/mpv/tree/v0.42.0
+- https://github.com/mpv-player/mpv/tree/33b4c0511245924df90071f9302c4eb74b0282f8
 - https://mpv.io/manual/stable/
 - https://ffmpeg.org/download.html
 - https://github.com/Homebrew/homebrew-core/tree/HEAD/Formula

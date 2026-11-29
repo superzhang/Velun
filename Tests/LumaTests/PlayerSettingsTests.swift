@@ -4,6 +4,40 @@ import CMPV
 import AVFoundation
 @testable import Luma
 
+@Test @MainActor func subtitlePositionReservesTheMeasuredPlaybackControls() async throws {
+    let engine = MPVEngine(url: URL(filePath: "/dev/null"), resume: 0, headless: true)
+    defer { engine.stop() }
+    let handle = try #require(engine.handle)
+
+    func expectPosition(_ expected: Double) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        var position: Double?
+        repeat {
+            if let value = luma_get(handle, "sub-pos") {
+                position = Double(String(cString: value))
+                luma_free(value)
+            }
+            if position == expected { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < deadline
+        #expect(position == expected)
+    }
+
+    engine.setSubtitleViewportHeight(800)
+    engine.setSubtitleControlInset(88)
+    try await expectPosition(89)
+    engine.setSubtitleViewportHeight(400)
+    try await expectPosition(78)
+    var options = PlayerOptions()
+    options.subtitlePosition = 70
+    engine.apply(options)
+    try await expectPosition(70)
+    options.subtitlePosition = 100
+    engine.apply(options)
+    engine.setSubtitleControlInset(0)
+    try await expectPosition(100)
+}
+
 @Test @MainActor func playbackPreferencesPersistAndRecoverFromInvalidData() throws {
     let name = "Luma.Settings.Tests.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: name))

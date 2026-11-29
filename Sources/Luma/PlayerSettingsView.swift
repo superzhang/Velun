@@ -42,12 +42,10 @@ struct PlayerSettingsView: View {
                         LabeledContent("片源", value: playback.technicalInfo?.hdrLabel ?? "SDR / 未标记")
                         LabeledContent("系统 HDR 显示能力", value: AVPlayer.eligibleForHDRPlayback ? "可用" : "当前不可用")
                         LabeledContent("当前画面输出", value: playback.mpv?.hdrOutputDescription ?? (preferences.options.hdrMode == .sdr ? "系统 SDR 色调映射" : "系统自动 HDR / Dolby Vision"))
-                        if let technical = playback.technicalInfo, technical.dolbyVisionProfile != nil, playback.mpv != nil {
-                            Text("增强引擎输出 HDR 兼容层，不是 Dolby Vision 动态元数据原样输出；Profile 7 FEL 不保证。兼容的 MP4 / MOV 使用系统链路。").font(.caption).foregroundStyle(.secondary)
-                        }
-                        if playback.technicalInfo?.dolbyVisionProfile != nil, playback.media?.url.pathExtension.lowercased() == "mkv" {
-                            Button("创建系统兼容 MP4 副本…") { playback.exportNativeCompatibleCopy() }.disabled(playback.exportingCompatibility)
-                            if !playback.compatibilityMessage.isEmpty { Text(playback.compatibilityMessage).font(.caption) }
+                        if let engine = playback.mpv, playback.technicalInfo?.dolbyVisionProfile != nil {
+                            Text(engine.reshapeDolbyVision
+                                 ? "增强引擎读取 Dolby Vision 色彩元数据，并根据显示器输出 HDR 或 SDR。"
+                                 : "增强引擎使用片源的 HDR 兼容层。").font(.caption).foregroundStyle(.secondary)
                         }
                         Text("自动模式根据播放窗口所在屏幕启用 HDR；SDR 显示器使用色调映射。播放器优先选项在下次打开视频时生效。").font(.caption).foregroundStyle(.secondary)
                     }
@@ -133,7 +131,7 @@ struct PlayerSettingsView: View {
                             HStack { Text("垂直位置"); Slider(value: $preferences.options.subtitlePosition, in: 50...100, step: 1).accessibilityLabel("字幕垂直位置"); Text("\(Int(preferences.options.subtitlePosition))%").monospacedDigit().frame(width: 44) }
                             Picker("颜色", selection: $preferences.options.subtitleColor) { ForEach(SubtitleColor.allCases) { Text($0.title).tag($0) } }
                             Toggle("覆盖 ASS 内置样式", isOn: $preferences.options.overrideSubtitleStyle)
-                            Text("图形字幕不支持修改文字颜色；ASS 默认保留内置样式。显示控制栏时字幕会自动上移。").font(.caption).foregroundStyle(.secondary)
+                            Text("文字字幕会为控制栏留出空间。ASS 默认保留内置样式，图形字幕保留原始颜色。").font(.caption).foregroundStyle(.secondary)
                         }
                     } else { enhancedPlayerSection }
                     Section("语言偏好") {

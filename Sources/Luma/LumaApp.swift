@@ -59,6 +59,11 @@ import AVFoundation
         }
         .defaultSize(width: 1380, height: 880)
         .commands {
+            CommandGroup(after: .toolbar) {
+                Button("播放设置…") { playback.settingsTab = 0 }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(playback.media == nil)
+            }
             CommandMenu("外观") {
                 Picker("主题", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0.rawValue) }

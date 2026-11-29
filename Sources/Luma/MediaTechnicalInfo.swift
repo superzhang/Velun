@@ -35,7 +35,7 @@ struct MediaTechnicalInfo: Codable, Equatable, Sendable {
     let hdr10Plus: Bool
     let audio: [Audio]
     var isHDR: Bool { dolbyVisionProfile != nil || ["smpte2084", "arib-std-b67", "pq", "hlg"].contains(transfer) }
-    var requiresNativeDolbyVision: Bool { dolbyVisionProfile == 5 || (dolbyVisionProfile == 8 && (dolbyVisionCompatibility ?? 0) == 0) }
+    var requiresDolbyVisionReshaping: Bool { dolbyVisionProfile == 5 || (dolbyVisionProfile == 8 && (dolbyVisionCompatibility ?? 0) == 0) }
     var hasAtmos: Bool { audio.contains { $0.atmos } }
     var hasSystemCompatibleAudio: Bool {
         audio.isEmpty || audio.contains { ["aac", "ac3", "eac3", "alac", "mp3", "flac", "opus"].contains($0.codec) || $0.codec.hasPrefix("pcm_") }

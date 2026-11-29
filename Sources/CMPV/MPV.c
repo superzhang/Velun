@@ -18,7 +18,6 @@ void *luma_create(int headless) {
     mpv_set_option_string(p,"ytdl","no");
     mpv_set_option_string(p,"keep-open","yes");
     mpv_set_option_string(p,"slang","zh-CN,zh,chi,zho,en,eng");
-    mpv_set_option_string(p,"sub-pos","80");
     mpv_set_option_string(p,"network-timeout","20");
     mpv_set_option_string(p,"terminal","no");
     const char *debug_log=getenv("LUMA_MPV_LOG");
@@ -81,10 +80,20 @@ int luma_event(void *p,double *number,const char **error) {
     return 9;
 }
 static void *get_proc(void *context,const char *name) { return dlsym(RTLD_DEFAULT,name); }
-void *luma_render_create(void *player) {
+void *luma_render_create(void *player, int reshape_dolby_vision) {
     mpv_render_context *r=NULL;
     mpv_opengl_init_params gl={get_proc,NULL};
-    mpv_render_param params[]={{MPV_RENDER_PARAM_API_TYPE,MPV_RENDER_API_TYPE_OPENGL},{MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,&gl},{0,NULL}};
+    mpv_render_param params[]={
+        {MPV_RENDER_PARAM_API_TYPE,MPV_RENDER_API_TYPE_OPENGL},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,&gl},
+#if MPV_CLIENT_API_VERSION >= MPV_MAKE_VERSION(2, 7)
+        {MPV_RENDER_PARAM_RENDERER,reshape_dolby_vision ? MPV_RENDER_RENDERER_GPU_NEXT : MPV_RENDER_RENDERER_GPU},
+#endif
+        {0,NULL},
+    };
+#if MPV_CLIENT_API_VERSION < MPV_MAKE_VERSION(2, 7)
+    if (reshape_dolby_vision) return NULL;
+#endif
     if(mpv_render_context_create(&r,player,params)<0) return NULL;
     return r;
 }

@@ -41,7 +41,7 @@ struct PlayerAdvancedMenu: NSViewRepresentable {
         private var actions: [Int: () -> Void] = [:]
         static func iconItem() -> NSMenuItem {
             let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-            item.image = NSImage(systemSymbolName: "gearshape.fill", accessibilityDescription: "高级选项")
+            item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "高级选项")
             return item
         }
         func menuNeedsUpdate(_ menu: NSMenu) {

@@ -16,6 +16,10 @@ if [[ "${LUMA_DISTRIBUTION_SIGNING:-0}" == "1" ]]; then
     TIMESTAMP_ARGS=(--timestamp)
     RUNTIME_ARGS=(--options runtime)
 fi
+if [[ -z "${LUMA_MPV_PREFIX:-}" ]]; then
+    bash scripts/build-mpv.sh
+    export LUMA_MPV_PREFIX="$PWD/.build/velun-mpv"
+fi
 swift build -c release
 BIN_DIR="$(swift build -c release --show-bin-path)"
 APP="${LUMA_APP_OUTPUT:-../Velun.app}"
@@ -39,8 +43,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Velun</string>
 <key>CFBundleDisplayName</key><string>Velun</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.23.15</string>
-<key>CFBundleVersion</key><string>50</string>
+<key>CFBundleShortVersionString</key><string>0.23.17</string>
+<key>CFBundleVersion</key><string>52</string>
 <key>LSMinimumSystemVersion</key><string>27.2</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>

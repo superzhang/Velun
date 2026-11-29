@@ -1,0 +1,29 @@
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index 1f07c0e..30137c3 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -20,6 +20,7 @@
+ #include <sys/stat.h>
+ #include <time.h>
+
++#include <libplacebo/opengl.h>
+ #include <libplacebo/colorspace.h>
+ #include <libplacebo/options.h>
+ #include <libplacebo/renderer.h>
+@@ -366,8 +367,15 @@ static bool upload_overlay_tex(struct mppl_video *p, struct osd_entry *entry,
+         .row_pitch  = item->packed->stride[0],
+         .ptr        = item->packed->planes[0],
+     };
++    // OpenGL subtitle uploads on macOS can retain pixels from the previous
++    // cue when the driver reuses a pixel unpack buffer.
++#if defined(__APPLE__) && HAVE_GL && defined(PL_HAVE_OPENGL)
++    bool synchronous_upload = pl_opengl_get(p->gpu) != NULL;
++#else
++    bool synchronous_upload = false;
++#endif
+     // Keep the image alive until it's fully read.
+-    if (p->gpu->limits.callbacks) {
++    if (p->gpu->limits.callbacks && !synchronous_upload) {
+         upload_params.callback = talloc_free;
+         upload_params.priv = mp_image_new_ref(item->packed);
+     }

@@ -23,6 +23,7 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
     let player = AVPlayer()
     var mpv: MPVEngine?
     var media: Media?
+    var settingsTab: Int?
     var error: String?
     private(set) var technicalInfo: MediaTechnicalInfo?
     private var resolvedPlaybackURL: URL?
@@ -237,7 +238,7 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
                 let nativeImmersive = preferences.options.nativeHDRPreferred && (technical?.isHDR == true || technical?.hasAtmos == true)
                 let requiresEnhancedFormat = media.url.pathExtension.lowercased() == "mkv" || technical?.hasSystemCompatibleAudio == false
                 let prefersEnhanced = preferences.options.audioMode != .automatic || (preferences.options.preferEnhancedPlayer && !nativeImmersive)
-                let canUseEnhancedSubtitles = !nativeImmersive && technical?.requiresNativeDolbyVision != true && !subtitles.isEmpty
+                let canUseEnhancedSubtitles = !nativeImmersive && !subtitles.isEmpty
                 if requiresEnhancedFormat || (!preferAirPlay && (prefersEnhanced || canUseEnhancedSubtitles)) {
                     startMPV(stream); return
                 }
@@ -325,15 +326,11 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
     }
     private func startMPV(_ media: Media, paused: Bool = false) {
         usingNativeAirPlay = false
-        if technicalInfo?.requiresNativeDolbyVision == true {
-            loading = false
-            error = "此 Dolby Vision 片源没有可直接显示的 HDR 兼容层。请使用系统兼容的 MP4 / MOV，或创建无损封装副本，避免紫绿偏色。"
-            return
-        }
         let id = media.id
         let memory = library.playbackMemory(for: id).enhanced ?? EnhancedPlaybackMemory()
         mpv = MPVEngine(url: media.url, resume: media.isContinuing ? media.position : 0, options: preferences.options,
-                        paused: paused, externalSubtitles: resolvedSubtitles, memory: memory) { [weak self] memory in
+                        paused: paused, externalSubtitles: resolvedSubtitles, memory: memory,
+                        reshapeDolbyVision: technicalInfo?.requiresDolbyVisionReshaping == true) { [weak self] memory in
             self?.library.updatePlaybackMemory(for: id) { $0.enhanced = memory }
         }
         loading = false
@@ -519,6 +516,7 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
     }
     func close(clearQueue: Bool = true) {
         if clearQueue { clearPlaybackQueue() }
+        settingsTab = nil
         preparation?.cancel(); preparation = nil
         preparingAirPlay = false; airPlayMessage = nil; usingNativeAirPlay = false
         compatibilityTask?.cancel(); compatibilityTask = nil; exportingCompatibility = false; compatibilityMessage = ""
@@ -534,32 +532,67 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
 }
 
 struct NativePlayer: NSViewRepresentable {
+    let surface: NativeVideoSurface
     let player: AVPlayer
     let sizing: VideoSizing
-    var hdrMode: HDRPlaybackMode = .automatic
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.player = player
-        view.videoGravity = gravity
-        view.controlsStyle = .floating
-        view.showsFullScreenToggleButton = true
-        view.allowsPictureInPicturePlayback = true
-        if #available(macOS 26, *) { view.preferredDisplayDynamicRange = hdrMode == .sdr ? .standard : .automatic }
-        return view
+    let hdrMode: HDRPlaybackMode
+
+    func makeNSView(context: Context) -> NativeVideoSurface { surface }
+
+    func updateNSView(_ view: NativeVideoSurface, context: Context) {
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
+        switch sizing {
+        case .fit: view.playerLayer.videoGravity = .resizeAspect
+        case .fill: view.playerLayer.videoGravity = .resizeAspectFill
+        case .stretch: view.playerLayer.videoGravity = .resize
+        }
+        if #available(macOS 26, *) {
+            view.playerLayer.preferredDynamicRange = hdrMode == .sdr ? .standard : .high
+        }
     }
-    private var gravity: AVLayerVideoGravity { switch sizing { case .fit: .resizeAspect; case .fill: .resizeAspectFill; case .stretch: .resize } }
-    func updateNSView(_ view: AVPlayerView, context: Context) {
-        view.player = player; view.videoGravity = gravity
-        if #available(macOS 26, *) { view.preferredDisplayDynamicRange = hdrMode == .sdr ? .standard : .automatic }
+
+    static func dismantleNSView(_ view: NativeVideoSurface, coordinator: ()) {
+        if view.pictureInPicture?.isPictureInPictureActive == true {
+            view.pictureInPicture?.stopPictureInPicture()
+        }
+        view.playerLayer.player = nil
+    }
+}
+
+final class NativeVideoSurface: NSView {
+    let playerLayer = AVPlayerLayer()
+    lazy var pictureInPicture = AVPictureInPictureController.isPictureInPictureSupported()
+        ? AVPictureInPictureController(playerLayer: playerLayer)
+        : nil
+
+    init() {
+        super.init(frame: .zero)
+        layer = playerLayer
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func togglePictureInPicture() {
+        guard let pictureInPicture else { return }
+        if pictureInPicture.isPictureInPictureActive { pictureInPicture.stopPictureInPicture() }
+        else if pictureInPicture.isPictureInPicturePossible { pictureInPicture.startPictureInPicture() }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { window?.toggleFullScreen(nil) }
+        else { super.mouseDown(with: event) }
     }
 }
 
 struct PlaybackView: View {
     @Bindable var playback: Playback
     @State private var controlsVisible = true
-    @State private var showSettings = false
-    @State private var settingsTab = 0
-    @State private var overControls = false
+    @State private var overTopControls = false
+    @State private var overBottomControls = false
+    @State private var bottomControlsHeight: CGFloat = 0
+    @State private var nativeSurface = NativeVideoSurface()
     @State private var controlsLocked = false
     @State private var routePickerOpen = false
     @State private var controlPanel: PlaybackControlPanel?
@@ -581,19 +614,23 @@ struct PlaybackView: View {
             Color.black
             if let engine = playback.mpv {
                 MPVSurface(engine: engine).id(playback.media?.id).frame(maxWidth: .infinity, maxHeight: .infinity)
-                VStack {
-                    Spacer()
-                    MPVControls(engine: engine, preferences: playback.preferences, extraControls: extraControls(height: 44),
-                        previous: { if engine.position > 3 || playback.previousEpisode == nil { engine.seek(0) } else if let previous = playback.previousEpisode { playback.open(previous) } },
-                        next: playback.nextEpisode.map { next in { playback.open(next) } },
-                        settings: { settingsTab = $0; showSettings = true }, interaction: { controlsLocked = $0; lastInteraction = Date(); controlsVisible = true })
-                        .onHover { overControls = $0 }
-                }.opacity(controlsVisible ? 1 : 0).allowsHitTesting(controlsVisible).accessibilityHidden(!controlsVisible)
-                if engine.loading && engine.error == nil { loading("正在缓冲…") }
-                if let error = engine.error { failure(error) }
+                    .onChange(of: controlsVisible ? bottomControlsHeight : 0, initial: true) { _, height in
+                        engine.setSubtitleControlInset(height)
+                    }
             } else {
-                NativePlayer(player: playback.player, sizing: playback.preferences.options.sizing, hdrMode: playback.preferences.options.hdrMode)
+                NativePlayer(surface: nativeSurface, player: playback.player, sizing: playback.preferences.options.sizing, hdrMode: playback.preferences.options.hdrMode)
             }
+            VStack {
+                Spacer()
+                PlaybackControls(playback: playback, preferences: playback.preferences, nativeSurface: nativeSurface,
+                    extraControls: extraControls(height: 44),
+                    settings: { playback.settingsTab = $0 },
+                    interaction: { controlsLocked = $0; lastInteraction = Date(); controlsVisible = true })
+                    .onHover { overBottomControls = $0 }
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 10)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomControlsHeight = $0 }
+            }.opacity(controlsVisible ? 1 : 0).allowsHitTesting(controlsVisible).accessibilityHidden(!controlsVisible)
             VStack {
                 ZStack {
                     Text(title).font(.system(size: 14, weight: .medium)).lineLimit(1).padding(.horizontal, 160).shadow(color: .black, radius: 6)
@@ -601,16 +638,10 @@ struct PlaybackView: View {
                         Button { playback.close() } label: { Label("关闭", systemImage: "xmark").font(.system(size: 13, weight: .medium)).padding(.horizontal, 13).frame(height: 36).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10)) }
                             .buttonStyle(.plain).help("返回媒体库").accessibilityLabel("返回媒体库")
                         Spacer()
-                        if playback.mpv == nil {
-                            let controls = extraControls(height: 36)
-                            controls
-                            controls.episodeButton
-                            NativeAdvancedMenu(playback: playback, settings: { settingsTab = $0; showSettings = true }, interaction: { controlsLocked = $0; lastInteraction = Date(); controlsVisible = true })
-                        }
                     }
                 }.padding(.horizontal, 22).frame(height: 68)
                     .background(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
-                    .onHover { overControls = $0 }
+                    .onHover { overTopControls = $0 }
                 Spacer()
             }.opacity(controlsVisible ? 1 : 0).allowsHitTesting(controlsVisible).accessibilityHidden(!controlsVisible)
             VStack {
@@ -625,14 +656,17 @@ struct PlaybackView: View {
                         Button { playback.playNextFromCredits() } label: { Label("下一集", systemImage: "play.fill") }
                             .buttonStyle(.borderedProminent).tint(.white.opacity(0.22)).help(playback.activeCredits?.source ?? "")
                     }
-                }.controlSize(.large).padding(.horizontal, 34).padding(.bottom, controlsVisible ? 140 : 38)
+                }.controlSize(.large).padding(.horizontal, 34).padding(.bottom, controlsVisible ? 112 : 38)
+            }
+            if let engine = playback.mpv {
+                if engine.loading && engine.error == nil { loading("正在缓冲…") }
+                if let error = engine.error { failure(error) }
             }
             if playback.loading { loading("正在准备播放…") }
             if let error = playback.error { failure(error) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.black).foregroundStyle(.white).environment(\.colorScheme, .dark)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: controlsVisible)
         .onContinuousHover { phase in if case .active = phase { lastInteraction = Date(); controlsVisible = true } }
-        .onChange(of: controlsVisible) { _, visible in playback.mpv?.setControlsVisible(visible) }
         .onChange(of: playback.media?.id) { _, _ in
             controlPanel = nil
             routePickerOpen = false
@@ -650,12 +684,15 @@ struct PlaybackView: View {
         .onReceive(clock) { now in
             playback.updateAutoSkip()
             let paused = playback.mpv?.paused ?? (playback.player.rate == 0)
-            controlsVisible = showSettings || controlsLocked || routePickerOpen || controlPanel != nil || paused || overControls || now.timeIntervalSince(lastInteraction) < 3
+            controlsVisible = playback.settingsTab != nil || controlsLocked || routePickerOpen || controlPanel != nil || paused || overTopControls || overBottomControls || now.timeIntervalSince(lastInteraction) < 3
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
             if let item = note.object as? AVPlayerItem, item === playback.player.currentItem { playback.finished() }
         }
-        .sheet(isPresented: $showSettings) { PlayerSettingsView(playback: playback, initialTab: settingsTab).tint(.orange) }
+        .sheet(isPresented: Binding(
+            get: { playback.settingsTab != nil },
+            set: { if !$0 { playback.settingsTab = nil } }
+        )) { PlayerSettingsView(playback: playback, initialTab: playback.settingsTab ?? 0).tint(.orange) }
         .onChange(of: playback.preferences.audioBoost) { _, _ in playback.applyPreferences() }
         .onChange(of: playback.preferences.options) { _, _ in playback.applyPreferences() }
         .onChange(of: playback.mpv?.volume) { _, volume in if let volume, playback.preferences.options.volume != volume { playback.preferences.options.volume = volume } }
@@ -665,10 +702,6 @@ struct PlaybackView: View {
     private func failure(_ text: String) -> some View {
         ContentUnavailableView { Label("暂时无法播放", systemImage: "exclamationmark.triangle") } description: { Text(text) } actions: {
             Button("返回媒体库") { playback.close() }
-            if playback.technicalInfo?.requiresNativeDolbyVision == true {
-                Button("创建系统兼容 MP4 副本…") { playback.exportNativeCompatibleCopy() }.disabled(playback.exportingCompatibility)
-                if !playback.compatibilityMessage.isEmpty { Text(playback.compatibilityMessage).font(.caption) }
-            }
         }
     }
 }

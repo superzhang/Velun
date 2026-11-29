@@ -30,6 +30,7 @@ import AVFoundation
     let info = try MediaTechnicalInfo.decode(payload)
     #expect(info.hdrLabel == "Dolby Vision P8")
     #expect(info.dolbyVisionCompatibility == 1)
+    #expect(!info.requiresDolbyVisionReshaping)
     #expect(info.hasAtmos)
     #expect(info.audio.first?.title.contains("Dolby Atmos") == true)
     let plain = try MediaTechnicalInfo.decode(Data(#"{"streams":[{"codec_type":"audio","codec_name":"eac3","channels":6}]}"#.utf8))
@@ -40,6 +41,55 @@ import AVFoundation
     #expect(trueHD.hasAtmos)
     #expect(!trueHD.hasSystemCompatibleAudio) // Decoding goes to mpv, not a silent AVPlayer track.
 
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["LUMA_DOVI_FIXTURE"] != nil)) @MainActor
+func dolbyVisionMKVOpensOriginalInEnhancedPlayer() async throws {
+    _ = NSApplication.shared
+    let fixture = URL(filePath: try #require(ProcessInfo.processInfo.environment["LUMA_DOVI_FIXTURE"]))
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = "Luma.DolbyVision.Tests.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let playback = Playback(library: Library(file: folder.appending(path: "library.json")),
+                            preferences: PlaybackPreferences(defaults: defaults),
+                            directHistory: DirectFilePlaybackHistory(file: folder.appending(path: "history.json")))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { playback.close(); window.close() }
+    playback.open(Media(url: fixture, title: "Dolby Vision test"))
+
+    let openingDeadline = ContinuousClock.now.advanced(by: .seconds(8))
+    while playback.loading && ContinuousClock.now < openingDeadline {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    let engine = try #require(playback.mpv)
+    #expect(playback.media?.url == fixture)
+    #expect(playback.technicalInfo?.dolbyVisionProfile == 5)
+    #expect(engine.reshapeDolbyVision)
+    #expect(playback.player.currentItem == nil)
+
+    let view = try #require(MPVSurfaceView(engine: engine))
+    window.contentView = view
+    window.orderFrontRegardless()
+    view.prepareOpenGL()
+    let decodingDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while engine.position <= 0, engine.error == nil, ContinuousClock.now < decodingDeadline {
+        try await Task.sleep(for: .milliseconds(50))
+    }
+    let handle = try #require(engine.handle)
+    let matrix = try #require(luma_get(handle, "video-params/colormatrix"))
+    defer { luma_free(matrix) }
+    let subtitleCompositing = try #require(luma_get(handle, "force-rgba-osd-rendering"))
+    defer { luma_free(subtitleCompositing) }
+    #expect(String(cString: matrix) == "dolbyvision")
+    #expect(String(cString: subtitleCompositing) == "yes")
+    #expect(engine.videoTransfer == "pq")
+    #expect(engine.position > 0)
+    #expect(engine.error == nil)
+    #expect(engine.settingsError == nil)
 }
 
 @Test func oldSettingsLoadWithoutDiscardingAndNewAudioModesPersist() throws {

@@ -194,11 +194,17 @@ actor RemoteSources {
         }
         // A new bridge avoids stale directory entries from a previous scan or playback session.
         let bridge = needsBridge ? try? await Self.startHTTP(remote: remote, config: file) : nil
-        defer { if let bridge, bridge.process.isRunning { bridge.process.terminate(); bridge.process.waitUntilExit() } }
-        let enriched = try await NFOReader.enrich(files, previous: previous, versions: nfoVersions) { url in
-            guard let bridge else { throw SourceWorker.failure("无法读取远程 NFO。") }
-            return Self.append(url.pathComponents.dropFirst().joined(separator: "/"), to: bridge.base)
+        let enriched: (files: [ScannedFile], cache: NFOReader.Cache)
+        do {
+            enriched = try await NFOReader.enrich(files, previous: previous, versions: nfoVersions) { url in
+                guard let bridge else { throw SourceWorker.failure("无法读取远程 NFO。") }
+                return Self.append(url.pathComponents.dropFirst().joined(separator: "/"), to: bridge.base)
+            }
+        } catch {
+            if let bridge { await Self.stopProcess(bridge.process) }
+            throw error
         }
+        if let bridge { await Self.stopProcess(bridge.process) }
         return ScanResult(files: enriched.files, unreadable: 0, nfoCache: enriched.cache)
     }
     func playbackURL(source: LibrarySource, path: String) async throws -> URL {
@@ -238,7 +244,7 @@ actor RemoteSources {
         try Data(config.utf8).write(to: file); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         let bridge = try await Self.startHTTP(remote: remote, config: file)
         guard !Task.isCancelled, starting[key]?.0 == ticket else {
-            if bridge.process.isRunning { bridge.process.terminate(); bridge.process.waitUntilExit() }
+            await Self.stopProcess(bridge.process)
             throw CancellationError()
         }
         sessions[key] = Session(process: bridge.process, folder: folder, base: bridge.base)
@@ -250,7 +256,13 @@ actor RemoteSources {
         let port = try Self.availablePort(); let prefix = UUID().uuidString
         let base = URL(string: "http://127.0.0.1:\(port)/\(prefix)/")!
         let process = Process(); process.executableURL = RcloneTool.executable
-        process.arguments = ["serve", "http", remote, "--config", config.path, "--addr", "127.0.0.1:\(port)", "--baseurl", prefix, "--read-only", "--vfs-cache-mode", "off", "--contimeout", "15s", "--timeout", "45s"]
+        // Cache mode "off" hands every range request straight to the remote, so one short read reaches
+        // mpv as a truncated packet and decodes as a corrupted frame (花屏). Cache reads with read-ahead,
+        // keep retrying the backend, and allow slow reads more time than mpv's network timeout.
+        process.arguments = ["serve", "http", remote, "--config", config.path, "--addr", "127.0.0.1:\(port)", "--baseurl", prefix, "--read-only",
+                             "--vfs-cache-mode", "minimal", "--vfs-cache-max-size", "4G",
+                             "--vfs-read-chunk-size", "16M", "--vfs-read-chunk-size-limit", "off", "--vfs-read-ahead", "128M",
+                             "--buffer-size", "64M", "--low-level-retries", "20", "--contimeout", "15s", "--timeout", "180s"]
         process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice; process.standardInput = FileHandle.nullDevice
         var handedOff = false
         defer { if !handedOff, process.isRunning { process.terminate(); process.waitUntilExit() } }
@@ -268,21 +280,31 @@ actor RemoteSources {
         }
         throw SourceWorker.failure("远程播放桥启动超时。")
     }
-    private func stop(_ key: SessionKey) {
+    // Terminates off the actor with a bounded wait; a wedged rclone must never block playback resolution.
+    @concurrent private static func stopProcess(_ process: Process) async {
+        guard process.isRunning else { return }
+        process.terminate()
+        for _ in 0..<30 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        if process.isRunning {
+            Darwin.kill(process.processIdentifier, SIGKILL)
+            for _ in 0..<10 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+    }
+    private func stop(_ key: SessionKey) async {
         starting.removeValue(forKey: key)?.1.cancel()
         mediaBridges.removeValue(forKey: key)?.0.stop()
         if let session = sessions.removeValue(forKey: key) {
-            if session.process.isRunning { session.process.terminate(); session.process.waitUntilExit() }
+            await Self.stopProcess(session.process)
             try? FileManager.default.removeItem(at: session.folder)
         }
     }
-    func stop(_ id: UUID) {
+    func stop(_ id: UUID) async {
         let keys = Set(sessions.keys).union(starting.keys).union(mediaBridges.keys).filter { $0.source == id }
-        for key in keys { stop(key) }
+        for key in keys { await stop(key) }
     }
     func stopAll() async {
         let tasks = starting.values.map { $0.1 }
-        for key in Set(sessions.keys).union(starting.keys).union(mediaBridges.keys) { stop(key) }
+        for key in Set(sessions.keys).union(starting.keys).union(mediaBridges.keys) { await stop(key) }
         for task in tasks { _ = try? await task.value }
     }
     private static func append(_ path: String, to base: URL) -> URL { path.split(separator: "/").reduce(base) { $0.appending(path: String($1)) } }
@@ -303,6 +325,20 @@ actor RemoteSources {
 }
 
 enum RemoteSourceResolver {
+    // One playback resolves several URLs; re-decoding sources.json per call is wasted work.
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var sourceCache: (stamp: (size: Int, modified: Date), sources: [LibrarySource])?
+    private static func loadSources() throws -> [LibrarySource] {
+        let file = URL.applicationSupportDirectory.appending(path: "Luma/sources.json")
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        let size = (attributes[.size] as? Int) ?? 0
+        let modified = (attributes[.modificationDate] as? Date) ?? .distantPast
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        if let sourceCache, sourceCache.stamp.size == size, sourceCache.stamp.modified == modified { return sourceCache.sources }
+        let sources = try JSONDecoder().decode([LibrarySource].self, from: Data(contentsOf: file))
+        sourceCache = ((size, modified), sources)
+        return sources
+    }
     static func resolve(_ media: Media) async throws -> URL {
         guard media.url.scheme == "luma-source", let id = media.sourceID, let path = media.remotePath ?? media.relativePath else { return media.url }
         return try await resolve(id: id, path: path)
@@ -317,8 +353,7 @@ enum RemoteSourceResolver {
     }
 
     private static func resolve(id: UUID, path: String) async throws -> URL {
-        let file = URL.applicationSupportDirectory.appending(path: "Luma/sources.json")
-        let sources = try JSONDecoder().decode([LibrarySource].self, from: Data(contentsOf: file))
+        let sources = try loadSources()
         guard let source = sources.first(where: { $0.id == id }) else { throw SourceWorker.failure("来源配置已移除，请重新添加该来源。") }
         return try await RemoteSources.shared.playbackURL(source: source, path: path)
     }

@@ -130,6 +130,22 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
     private var nativeSkipPosition = 0.0
     var skipPosition: Double { mpv?.position ?? nativeSkipPosition }
     var skipDuration: Double { mpv?.duration ?? player.currentItem?.duration.seconds ?? 0 }
+    @discardableResult
+    func seek(by seconds: Double) -> Bool {
+        guard seconds.isFinite, !loading, error == nil else { return false }
+        if let mpv {
+            guard mpv.error == nil, mpv.duration > 0 else { return false }
+            mpv.command("seek", String(seconds), "relative+exact")
+        } else {
+            guard let item = player.currentItem, item.status == .readyToPlay else { return false }
+            let position = player.currentTime().seconds
+            let duration = item.duration.seconds
+            guard position.isFinite, duration.isFinite, duration > 0 else { return false }
+            let target = CMTime(seconds: min(max(0, position + seconds), duration), preferredTimescale: 600)
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        return true
+    }
     var skipMarkers: SkipDetection {
         let chapters = mpv?.chapters.map { AutoSkip.Chapter(title: $0.title, time: $0.time) } ?? nativeChapters
         let tagged = AutoSkip.chapters(chapters, duration: skipDuration)
@@ -164,7 +180,15 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
         let duration = skipDuration
         skipTask = Task(priority: .utility) {
             do {
-                try await Task.sleep(for: .seconds(3))
+                // Reading three episodes of audio pulls a couple of GB down the same link the player is
+                // streaming from. Starting at 3 s starves the demuxer and is what made the first minute
+                // stutter, so wait until playback is actually running and buffered (or paused).
+                for _ in 0..<60 {
+                    try await Task.sleep(for: .milliseconds(500))
+                    guard self.media?.id == media.id else { return }
+                    if self.mpv?.paused == true { break }
+                    if !self.loading, self.skipPosition >= 12 { break }
+                }
                 if skipMarkers.intro != nil && skipMarkers.credits != nil { return }
                 skipAnalysis = "正在自动识别片头片尾…"
                 let key = await AutoSkipCache.key(media: media, reference: reference, confirmation: confirmation, duration: duration)
@@ -494,7 +518,7 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
             if mpv.duration > 0 && !mpv.loading {
                 recordProgress(for: media, position: mpv.position, duration: mpv.duration)
             }
-        } else if let item = player.currentItem, media.directPlaybackURL == nil || !loading {
+        } else if let item = player.currentItem, !loading {
             recordProgress(for: media, position: player.currentTime().seconds, duration: item.duration.seconds)
         }
     }
@@ -522,7 +546,7 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
         compatibilityTask?.cancel(); compatibilityTask = nil; exportingCompatibility = false; compatibilityMessage = ""
         technicalInfo = nil; resolvedPlaybackURL = nil; resolvedSubtitles = []
         skipTask?.cancel(); skipTask = nil; skipAttempted = nil; detectedSkip = SkipDetection(); nativeChapters = []; skipAnalysis = ""
-        saveProgress(); directHistory.flush(); completedDirectFileID = nil; timer?.invalidate(); timer = nil
+        saveProgress(); directHistory.flush(); Task { await library.flush() }; completedDirectFileID = nil; timer?.invalidate(); timer = nil
         mpv?.stop(); mpv = nil
         status = nil; volumeStatus = nil; muteStatus = nil; player.pause(); player.replaceCurrentItem(with: nil)
         media = nil; error = nil; loading = false; technicalInfo = nil; resolvedPlaybackURL = nil
@@ -665,6 +689,12 @@ struct PlaybackView: View {
             if playback.loading { loading("正在准备播放…") }
             if let error = playback.error { failure(error) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.black).foregroundStyle(.white).environment(\.colorScheme, .dark)
+        .background {
+            PlaybackSeekKeys { seconds in
+                guard playback.settingsTab == nil, !controlsLocked, !routePickerOpen, controlPanel == nil else { return false }
+                return playback.seek(by: seconds)
+            }
+        }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: controlsVisible)
         .onContinuousHover { phase in if case .active = phase { lastInteraction = Date(); controlsVisible = true } }
         .onChange(of: playback.media?.id) { _, _ in

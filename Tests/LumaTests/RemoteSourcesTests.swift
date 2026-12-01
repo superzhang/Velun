@@ -110,7 +110,7 @@ func decodesAndSeeksAuthenticatedServerMKV() async throws {
     let remote = RemoteSources(credentialsProvider: { _ in credentials })
     do {
         let url = try await remote.playbackURL(source: source, path: "library/parts/ep1/file.mkv")
-        let handle = try #require(luma_create(1))
+        let handle = try #require(luma_create(1, nil))
         defer { luma_destroy(handle) }
         #expect(luma_command(handle, "loadfile", url.absoluteString, "replace") >= 0)
         var loaded = false

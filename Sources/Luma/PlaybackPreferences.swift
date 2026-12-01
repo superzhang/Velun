@@ -11,6 +11,25 @@ enum VideoAspect: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String { self == .original ? "原始比例" : rawValue }
 }
+/// VideoToolbox rejects a few frames on some H.264 sources (kVTVideoDecoderBadDataErr), and mpv then
+/// falls back to software decoding for the whole session. Let people force a mode when that happens.
+enum VideoDecoding: String, Codable, CaseIterable, Identifiable {
+    case automatic, software, hardware
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .automatic: "自动（优先硬件）"; case .software: "强制软件解码"; case .hardware: "强制硬件解码" }
+    }
+    var detail: String {
+        switch self {
+        case .automatic: "硬件解码遇到坏帧会自动改用软件解码。"
+        case .software: "始终使用 CPU 解码，画质最稳，4K 更吃性能。"
+        case .hardware: "只使用 VideoToolbox，不自动回退。"
+        }
+    }
+    var mpvValue: String {
+        switch self { case .automatic: "auto-safe"; case .software: "no"; case .hardware: "videotoolbox-copy" }
+    }
+}
 enum SubtitleColor: String, Codable, CaseIterable, Identifiable {
     case white = "#FFFFFF", yellow = "#FFFF00", green = "#80FF80"
     var id: String { rawValue }
@@ -44,8 +63,10 @@ struct PlayerOptions: Codable, Equatable, Sendable {
     var audioOutput: AudioOutputMode?
     var spatialAudio: Bool?
     var preferNativeHDR: Bool?
+    var videoDecoding: VideoDecoding?
     var hdrMode: HDRPlaybackMode { hdrOutput ?? .automatic }
     var audioMode: AudioOutputMode { audioOutput ?? .automatic }
+    var decoding: VideoDecoding { videoDecoding ?? .automatic }
     var allowsSpatialAudio: Bool { spatialAudio ?? true }
     var nativeHDRPreferred: Bool { preferNativeHDR ?? true }
     func sanitized() -> Self {
@@ -75,16 +96,30 @@ struct PlayerOptions: Codable, Equatable, Sendable {
 @MainActor @Observable final class PlaybackPreferences {
     private let defaults: UserDefaults
     private let key = "playback.options.v1"
+    @ObservationIgnored private var persistTask: Task<Void, Never>?
     var audioBoost: Int {
         didSet { defaults.set(audioBoost, forKey: "playback.audioBoost") }
     }
     var options: PlayerOptions {
-        didSet { if let data = try? JSONEncoder().encode(options.sanitized()) { defaults.set(data, forKey: key) } }
+        didSet { persistOptions() }
+    }
+    // Slider drags mutate options many times a second; coalesce the encode+write instead of persisting per tick.
+    private func persistOptions() {
+        persistTask?.cancel()
+        persistTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            if let data = try? JSONEncoder().encode(self.options.sanitized()) { self.defaults.set(data, forKey: self.key) }
+        }
+    }
+    func flushOptions() {
+        persistTask?.cancel(); persistTask = nil
+        if let data = try? JSONEncoder().encode(options.sanitized()) { defaults.set(data, forKey: key) }
     }
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         audioBoost = defaults.integer(forKey: "playback.audioBoost")
-        if let data = defaults.data(forKey: "playback.options.v1"), let saved = try? JSONDecoder().decode(PlayerOptions.self, from: data) { options = saved.sanitized() }
+        if let data = defaults.data(forKey: key), let saved = try? JSONDecoder().decode(PlayerOptions.self, from: data) { options = saved.sanitized() }
         else { var initial = PlayerOptions(); initial.volume = defaults.object(forKey: "playback.volume") as? Double ?? 100; options = initial.sanitized() }
     }
     func reset() { options = PlayerOptions(); audioBoost = 0 }

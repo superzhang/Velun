@@ -38,7 +38,7 @@ import AVFoundation
     try await expectPosition(100)
 }
 
-@Test @MainActor func playbackPreferencesPersistAndRecoverFromInvalidData() throws {
+@Test @MainActor func playbackPreferencesPersistAndRecoverFromInvalidData() async throws {
     let name = "Luma.Settings.Tests.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
@@ -50,10 +50,17 @@ import AVFoundation
     preferences.options.sizing = .fill
     preferences.options.subtitleScale = 1.25
     preferences.options.subtitleColor = .yellow
+    // Writes are debounced; poll instead of assuming a fixed sleep is long enough under load.
+    func waitForPersisted(_ predicate: @escaping () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    }
+    try await waitForPersisted { PlaybackPreferences(defaults: defaults).options == preferences.options }
     let restored = PlaybackPreferences(defaults: defaults)
     #expect(restored.options == preferences.options)
     #expect(restored.audioBoost == 6)
     restored.reset()
+    try await waitForPersisted { PlaybackPreferences(defaults: defaults).options == PlayerOptions() }
     #expect(PlaybackPreferences(defaults: defaults).audioBoost == 0)
     #expect(PlaybackPreferences(defaults: defaults).options == PlayerOptions())
     defaults.set(Data("invalid json".utf8), forKey: "playback.options.v1")
@@ -81,7 +88,7 @@ import AVFoundation
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LUMA_SETTINGS_FIXTURE"] != nil))
 func realDecoderAppliesSettingsTracksAndChapters() async throws {
     let file = try #require(ProcessInfo.processInfo.environment["LUMA_SETTINGS_FIXTURE"])
-    let handle = try #require(luma_create(1)); defer { luma_destroy(handle) }
+    let handle = try #require(luma_create(1, nil)); defer { luma_destroy(handle) }
     #expect(luma_load(handle, file, 0) >= 0)
     var loaded = false; var chapterTimes: [Double] = []
     func poll() {
@@ -132,7 +139,7 @@ func realDecoderAppliesSettingsTracksAndChapters() async throws {
     #expect((Double(property("time-pos")) ?? 0) >= 20)
     #expect(Int(property("chapter")) == 1)
     // A new video resets per-file track IDs and time offsets by creating a new engine.
-    let fresh = try #require(luma_create(1)); defer { luma_destroy(fresh) }
+    let fresh = try #require(luma_create(1, nil)); defer { luma_destroy(fresh) }
     let delay = try #require(luma_get(fresh, "sub-delay")); defer { luma_free(delay) }
     #expect(Double(String(cString: delay)) == 0)
 }
@@ -173,4 +180,28 @@ func nativeSettingsAndEnhancedSwitchPreservePlayback() async throws {
     #expect(abs((playback.media?.position ?? 0) - 6) < 0.1)
     #expect(abs((library.items.first?.position ?? 0) - 6) < 0.1)
     #expect(playback.nativeAudio.isEmpty)
+}
+
+@Test func decodeModeMapsToMPVOptionsAndPersists() async throws {
+    #expect(PlayerOptions().decoding == .automatic)
+    #expect(VideoDecoding.automatic.mpvValue == "auto-safe")
+    #expect(VideoDecoding.software.mpvValue == "no")
+    #expect(VideoDecoding.hardware.mpvValue == "videotoolbox-copy")
+    var options = PlayerOptions(); options.videoDecoding = .software
+    let restored = try JSONDecoder().decode(PlayerOptions.self, from: JSONEncoder().encode(options))
+    #expect(restored.decoding == .software)
+    // Saved settings predate this field, so a missing key must keep decoding automatic.
+    let legacy = try JSONDecoder().decode(PlayerOptions.self, from: JSONEncoder().encode(PlayerOptions()))
+    #expect(legacy.decoding == .automatic)
+}
+
+@Test @MainActor func engineAppliesConfiguredDecoder() async throws {
+    var options = PlayerOptions(); options.videoDecoding = .software
+    let engine = MPVEngine(url: URL(filePath: "/dev/null"), resume: 0, options: options, headless: true)
+    defer { engine.stop() }
+    let handle = try #require(engine.handle)
+    let pointer = luma_get(handle, "hwdec")
+    let value = pointer.map { String(cString: $0) }
+    if let pointer { luma_free(pointer) }
+    #expect(value == "no")
 }

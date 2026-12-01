@@ -112,7 +112,7 @@ func hdrProbeReadsRealTenBitHEVCAndDolbyDigitalPlus() async throws {
     #expect(info.transfer == "smpte2084")
     #expect(info.audio.first?.codec == "eac3")
     #expect(!info.hasAtmos) // Dolby Digital Plus is not automatically Atmos.
-    let handle = try #require(luma_create(1)); defer { luma_destroy(handle) }
+    let handle = try #require(luma_create(1, nil)); defer { luma_destroy(handle) }
     #expect(luma_load(handle, file.path, 0) >= 0)
     var gamma = ""
     for _ in 0..<100 {

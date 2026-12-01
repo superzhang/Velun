@@ -59,10 +59,21 @@ struct PlayerSettingsView: View {
                                 }
                             }
                         }
+                        Section("解码") {
+                            Picker("解码方式", selection: Binding(get: { preferences.options.decoding }, set: { value in
+                                preferences.options.videoDecoding = value
+                                engine.set("hwdec", engine.reshapeDolbyVision ? "videotoolbox-copy" : value.mpvValue)
+                            })) { ForEach(VideoDecoding.allCases) { Text($0.title).tag($0) } }
+                            .disabled(engine.reshapeDolbyVision)
+                            LabeledContent("当前解码", value: engine.hardwareDecoder.isEmpty || engine.hardwareDecoder == "no" ? "软件解码" : engine.hardwareDecoder)
+                            Text(engine.reshapeDolbyVision
+                                 ? "Dolby Vision 增强渲染固定使用 VideoToolbox 硬解。"
+                                 : preferences.options.decoding.detail)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         Section("视频信息") {
                             LabeledContent("解码", value: engine.decoder.isEmpty ? "正在读取" : engine.decoder.uppercased())
                             if engine.videoWidth > 0 { LabeledContent("分辨率", value: "\(engine.videoWidth) × \(engine.videoHeight)") }
-                            LabeledContent("硬件解码", value: engine.hardwareDecoder.isEmpty || engine.hardwareDecoder == "no" ? "软件解码" : engine.hardwareDecoder)
                         }
                     } else { enhancedPlayerSection }
                 case 1:

@@ -89,7 +89,7 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
             setenv("FONTCONFIG_FILE", config.path, 1)
             setenv("XDG_CACHE_HOME", URL.cachesDirectory.appending(path: "Luma").path, 1)
         }
-        handle = luma_create(headless ? 1 : 0)
+        handle = luma_create(headless ? 1 : 0, initialOptions.decoding.mpvValue)
         if handle == nil { error = "无法初始化 MKV 播放引擎。"; loading = false }
     }
     func start() {
@@ -317,6 +317,7 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     private let videoLayer: MPVColorLayer
     private var timer: Timer?
     private var started = false
+    private var lastFrameDraw = CACurrentMediaTime()
     var floatingSurface: Bool { videoLayer.resources?.floating ?? false }
     private var outputPlan: HDROutputPlan?
     private var screenObservers: [NSObjectProtocol] = []
@@ -379,10 +380,20 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     }
     private func refreshFrame() {
         guard started else { return }
-        if !engine.paused || engine.loading || engine.refreshTicks > 0 {
-            videoLayer.setNeedsDisplay(); videoLayer.displayIfNeeded()
-            engine.refreshTicks = max(0, engine.refreshTicks - 1)
+        // Position/scene changes and setting updates ask for a fixed number of redraws; everything else
+        // waits for mpv to report a decoded frame, so 24 fps content costs 24 GPU passes a second
+        // instead of 60 – each one a full-screen 4K RGBA16Float pass.
+        if engine.refreshTicks > 0 {
+            presentFrame(); engine.refreshTicks = max(0, engine.refreshTicks - 1); return
         }
+        guard !engine.paused else { return }
+        // The half-second watchdog keeps the picture alive should mpv ever miss an update callback.
+        if !engine.loading, !videoLayer.hasNewFrame(), CACurrentMediaTime() - lastFrameDraw < 0.5 { return }
+        presentFrame()
+    }
+    private func presentFrame() {
+        lastFrameDraw = CACurrentMediaTime()
+        videoLayer.setNeedsDisplay(); videoLayer.displayIfNeeded()
     }
     override var acceptsFirstResponder: Bool { true }
     override func mouseDown(with event: NSEvent) {
@@ -392,8 +403,6 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 49: engine.togglePause()
-        case 123: engine.command("seek", "-10", "relative+exact")
-        case 124: engine.command("seek", "10", "relative+exact")
         case 125: engine.set("volume", String(max(0, engine.volume - 5)))
         case 126: engine.set("volume", String(min(100, engine.volume + 5)))
         case 53: if window?.styleMask.contains(.fullScreen) == true { window?.toggleFullScreen(nil) }

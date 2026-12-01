@@ -5,7 +5,7 @@ import CMPV
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LUMA_MKV_FIXTURE"] != nil))
 func decodesRealMKVContainer() async throws {
     let path = try #require(ProcessInfo.processInfo.environment["LUMA_MKV_FIXTURE"])
-    let handle = try #require(luma_create(1))
+    let handle = try #require(luma_create(1, nil))
     defer { luma_destroy(handle) }
     #expect(luma_load(handle, path, 0) >= 0)
     var loaded = false
@@ -37,7 +37,7 @@ func decodesRealMKVContainer() async throws {
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LUMA_MKV_FIXTURE"] != nil))
 func explicitlySelectedExternalSubtitleStillLoads() async throws {
     let path = try #require(ProcessInfo.processInfo.environment["LUMA_MKV_FIXTURE"])
-    let handle = try #require(luma_create(1)); defer { luma_destroy(handle) }
+    let handle = try #require(luma_create(1, nil)); defer { luma_destroy(handle) }
     let subtitle = FileManager.default.temporaryDirectory.appending(path: "Luma-Explicit-\(UUID()).srt")
     defer { try? FileManager.default.removeItem(at: subtitle) }
     try Data("1\n00:00:00,000 --> 00:00:15,000\nExplicit subtitle fixture\n".utf8).write(to: subtitle)
@@ -69,7 +69,7 @@ func mpvLoadsIndexedExternalSubtitlesBeforePlayback() async throws {
     for (index, subtitle) in subtitles.enumerated() {
         try Data("1\n00:00:00,000 --> 00:00:10,000\nExternal fixture \(index)\n".utf8).write(to: subtitle)
     }
-    let handle = try #require(luma_create(1))
+    let handle = try #require(luma_create(1, nil))
     defer { luma_destroy(handle) }
     for subtitle in subtitles { #expect(luma_add_external_subtitle(handle, subtitle.path) >= 0) }
     #expect(luma_load(handle, path, 1) >= 0)

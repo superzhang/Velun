@@ -10,6 +10,7 @@ final class MPVGLResources: @unchecked Sendable {
     let floating: Bool
     private let lock = NSRecursiveLock()
     private var renderer: UnsafeMutableRawPointer?
+    private var frameFlag: UnsafeMutableRawPointer?
     private var resourcesReleased = false
     init?(handle: UnsafeMutableRawPointer, reshapeDolbyVision: Bool) {
         let profile = reshapeDolbyVision ? kCGLOGLPVersion_GL4_Core : kCGLOGLPVersion_3_2_Core
@@ -28,6 +29,9 @@ final class MPVGLResources: @unchecked Sendable {
         pixelFormat = format; context = created; floating = high != nil
         let previous = CGLGetCurrentContext(); CGLSetCurrentContext(created)
         renderer = luma_render_create(handle, reshapeDolbyVision ? 1 : 0)
+        if let renderer, let flag = luma_frame_flag_create() {
+            luma_render_watch(renderer, flag); frameFlag = flag
+        }
         CGLSetCurrentContext(previous)
         guard renderer != nil else {
             CGLDestroyContext(created); CGLDestroyPixelFormat(format); resourcesReleased = true
@@ -44,8 +48,15 @@ final class MPVGLResources: @unchecked Sendable {
         glGetIntegerv(GLenum(GL_DRAW_FRAMEBUFFER_BINDING), &framebuffer)
         glGetIntegerv(GLenum(GL_VIEWPORT), &viewport)
         guard viewport[2] > 0, viewport[3] > 0 else { return }
-        luma_render(renderer, viewport[2], viewport[3], floating ? 1 : 0, framebuffer)
+        _ = luma_render(renderer, viewport[2], viewport[3], floating ? 1 : 0, framebuffer)
         glFlush()
+    }
+    /// Whether mpv says a new frame is waiting. Reads an atomic flag raised by mpv's update callback,
+    /// so it is safe from the main thread; rendering a 4K surface on every display refresh would
+    /// otherwise cost a full-screen GPU pass per vsync on 24 fps content.
+    func hasNewFrame() -> Bool {
+        guard let frameFlag else { return true }
+        return luma_frame_flag_take(frameFlag) != 0
     }
     func shutdown() {
         lock.lock(); defer { lock.unlock() }
@@ -53,6 +64,7 @@ final class MPVGLResources: @unchecked Sendable {
         CGLLockContext(context); defer { CGLUnlockContext(context) }
         let previous = CGLGetCurrentContext(); CGLSetCurrentContext(context)
         luma_render_free(renderer); self.renderer = nil
+        if let frameFlag { luma_frame_flag_free(frameFlag); self.frameFlag = nil }
         CGLSetCurrentContext(previous)
     }
     deinit {
@@ -92,4 +104,5 @@ final class MPVColorLayer: CAOpenGLLayer, @unchecked Sendable {
     override func draw(inCGLContext ctx: CGLContextObj, pixelFormat pf: CGLPixelFormatObj, forLayerTime t: CFTimeInterval, displayTime ts: UnsafePointer<CVTimeStamp>?) {
         resources?.draw()
     }
+    func hasNewFrame() -> Bool { resources?.hasNewFrame() ?? true }
 }

@@ -5,11 +5,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-void *luma_create(int headless) {
+#include <stdatomic.h>
+void *luma_create(int headless, const char *hwdec) {
     mpv_handle *p = mpv_create(); if (!p) return NULL;
     mpv_set_option_string(p,"vo",headless ? "null" : "libmpv");
     if(headless) mpv_set_option_string(p,"ao","null");
-    mpv_set_option_string(p,"hwdec","auto-safe");
+    mpv_set_option_string(p,"hwdec",(hwdec && *hwdec) ? hwdec : "auto-safe");
     mpv_set_option_string(p,"config","no");
     // Directory autoload can block on protected folders or stale network mounts.
     // Embedded tracks and explicitly selected external subtitles remain available.
@@ -18,7 +19,11 @@ void *luma_create(int headless) {
     mpv_set_option_string(p,"ytdl","no");
     mpv_set_option_string(p,"keep-open","yes");
     mpv_set_option_string(p,"slang","zh-CN,zh,chi,zho,en,eng");
-    mpv_set_option_string(p,"network-timeout","20");
+    // Network reads can stall for seconds while the SMB/NAS link is busy. A short timeout aborts a
+    // range read mid-packet, and the decoder is then handed a truncated NAL unit, which it hides as a
+    // whole corrupted frame (花屏). A longer timeout plus a bigger demuxer cache rides those stalls out.
+    mpv_set_option_string(p,"network-timeout","60");
+    mpv_set_option_string(p,"demuxer-max-bytes","256M");
     mpv_set_option_string(p,"terminal","no");
     const char *debug_log=getenv("LUMA_MPV_LOG");
     if(debug_log) { mpv_set_option_string(p,"log-file",debug_log); mpv_set_option_string(p,"msg-level","all=warn,sub=trace,ass=debug"); }
@@ -97,15 +102,26 @@ void *luma_render_create(void *player, int reshape_dolby_vision) {
     if(mpv_render_context_create(&r,player,params)<0) return NULL;
     return r;
 }
-void luma_render(void *render,int width,int height,int floating_point,int framebuffer) {
+int luma_render(void *render,int width,int height,int floating_point,int framebuffer) {
     mpv_opengl_fbo fbo={framebuffer,width,height,floating_point ? 0x881A : 0}; int flip=1; int depth=floating_point ? 16 : 8;
     mpv_render_param params[]={{MPV_RENDER_PARAM_OPENGL_FBO,&fbo},{MPV_RENDER_PARAM_FLIP_Y,&flip},{MPV_RENDER_PARAM_DEPTH,&depth},{0,NULL}};
-    mpv_render_context_update(render);
+    uint64_t flags=mpv_render_context_update(render);
     mpv_render_context_render(render,params);
+    return (flags & MPV_RENDER_UPDATE_FRAME) ? 1 : 0;
 }
 void luma_render_free(void *render) { if(render) mpv_render_context_free(render); }
 
 int luma_render_needs_frame(void *render) { return (mpv_render_context_update(render) & MPV_RENDER_UPDATE_FRAME) != 0; }
+
+// mpv may only be queried from the render thread, but the view has to decide whether to draw from
+// the main thread. The update callback is thread-safe, so it just raises a flag the view can peek at.
+static void luma_frame_flag_set(void *context) { atomic_store((_Atomic int *)context, 1); }
+void *luma_frame_flag_create(void) { return calloc(1, sizeof(_Atomic int)); }
+void luma_frame_flag_free(void *flag) { free(flag); }
+int luma_frame_flag_take(void *flag) { return flag ? atomic_exchange((_Atomic int *)flag, 0) : 0; }
+void luma_render_watch(void *render, void *flag) {
+    mpv_render_context_set_update_callback(render, luma_frame_flag_set, flag);
+}
 
 int luma_track_count(const void *data) {
     const mpv_node *node=data;

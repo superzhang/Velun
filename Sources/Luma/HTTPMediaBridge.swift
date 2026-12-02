@@ -95,8 +95,14 @@ final class HTTPMediaBridge: @unchecked Sendable {
             var request = URLRequest(url: upstream); request.httpMethod = "HEAD"
             request.setValue(header.1, forHTTPHeaderField: header.0)
             let (_, head) = try await session.data(for: request)
-            guard let head = head as? HTTPURLResponse, (200..<300).contains(head.statusCode),
-                  let length = head.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init), length > 0 else { throw SourceWorker.failure("服务器未提供原始文件大小。") }
+            var length = (head as? HTTPURLResponse).flatMap { response in (200..<300).contains(response.statusCode) ? response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) : nil } ?? 0
+            if length <= 0 {
+                // Some servers answer HEAD without Content-Length but still honor range GETs.
+                var probe = URLRequest(url: upstream); probe.httpMethod = "GET"; probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+                let (_, response) = try await session.data(for: probe)
+                length = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range").flatMap { $0.split(separator: "/").last.flatMap { Int64($0) } } ?? 0
+            }
+            guard length > 0 else { throw SourceWorker.failure("服务器未提供原始文件大小。") }
             let range = lines.dropFirst().first { $0.lowercased().hasPrefix("range:") }?.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) }
             var lower: Int64 = 0, upper = length - 1
             if let range {

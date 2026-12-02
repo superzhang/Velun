@@ -116,6 +116,25 @@ import Testing
     } catch { await remote.stopAll(); throw error }
 }
 
+@Test @MainActor func pinningSavedFileLocationsPreservesLibraryMembership() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let sourceFile = folder.appending(component: "sources.json")
+    let store = SourcesStore(file: sourceFile)
+    let source = store.add(name: "Videos", url: folder.appending(component: "Videos"))
+    #expect(store.fileFavorites.isEmpty)
+
+    store.toggleFileFavorite(source.id)
+    let reopened = SourcesStore(file: sourceFile)
+    #expect(reopened.fileFavorites.map(\.id) == [source.id])
+    #expect(reopened.librarySources.map(\.id) == [source.id])
+
+    reopened.toggleFileFavorite(source.id)
+    let unpinned = SourcesStore(file: sourceFile)
+    #expect(unpinned.fileFavorites.isEmpty)
+    #expect(unpinned.librarySources.map(\.id) == [source.id])
+}
+
 @Test @MainActor func savedSMBBrowserAndFavoritesPersistIndependently() throws {
     let directory = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }

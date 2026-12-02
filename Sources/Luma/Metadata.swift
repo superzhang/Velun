@@ -74,6 +74,7 @@ struct MediaName: Sendable {
     let title: String
     let year: String?
     let isTV: Bool
+    let episodeMarker: String?
     var searchTitles: [String] {
         var values = [title]
         if title.unicodeScalars.contains(where: { (0x3400...0x9fff).contains(Int($0.value)) }),
@@ -89,6 +90,7 @@ struct MediaName: Sendable {
         name = Self.prefixPattern.replacing(in: name, with: "")
         let episode = Self.episodePattern.range(in: name)
         isTV = episode != nil
+        episodeMarker = episode.map { String(name[$0]) }
         if let episode { name = String(name[..<episode.lowerBound]) }
         let releaseYear = Self.yearPattern.expression.matches(in: name, range: NSRange(name.startIndex..., in: name)).last(where: { $0.range.location > 0 })
         if let match = releaseYear, let range = Range(match.range, in: name) {
@@ -319,7 +321,7 @@ struct MatchOutcome: Sendable {
         guard configured else { return }
         if busy { queued = true; return }
         let groups = library.groupedItems.filter { $0.info == nil && !$0.hasLocalTitle && (retryReviewed || $0.items.contains { $0.matchState != "needs-review" }) }.sorted { $0.added > $1.added }
-        let jobs = groups.map { group in MatchJob(ids: group.items.map(\.id), filename: group.representative.remotePath != nil ? group.representative.title : URL(filePath: group.representative.relativePath ?? group.representative.url.lastPathComponent).deletingPathExtension().lastPathComponent) }
+        let jobs = groups.map { group in MatchJob(ids: group.items.map(\.id), filename: Self.matchFilename(for: group.representative)) }
         guard !jobs.isEmpty else { status = "待处理项目已检查完成；可在“待匹配”中手动纠正。"; return }
         busy = true; needsAttention = false; completed = 0; total = jobs.count; status = "正在读取 TMDB 凭据…"
         task = Task { [self] in
@@ -350,6 +352,21 @@ struct MatchOutcome: Sendable {
             } catch is CancellationError { status = "已停止；下次将继续未完成的项目。" }
             catch { needsAttention = true; status = error.localizedDescription + " 已完成的结果已保存，可继续未完成项目。" }
         }
+    }
+    // Filenames like "S01E01.mkv" parse to no title; fall back to the show folder (skipping season folders),
+    // re-attaching the episode marker so isTV and the episode number survive.
+    nonisolated private static func matchFilename(for representative: Media) -> String {
+        let filename = representative.remotePath != nil ? representative.title : URL(filePath: representative.relativePath ?? representative.url.lastPathComponent).deletingPathExtension().lastPathComponent
+        guard MediaName(filename).searchTitles.isEmpty else { return filename }
+        let path = representative.relativePath ?? representative.url.lastPathComponent
+        var parent = URL(filePath: path).deletingLastPathComponent().lastPathComponent
+        guard parent != "/" else { return filename }
+        let lower = parent.lowercased()
+        if lower.range(of: #"(?:^|\s)s\d{1,2}(?:e\d{1,3})?$"#, options: .regularExpression) != nil || lower.range(of: #"\bseason\s*\d+$"#, options: .regularExpression) != nil || parent.range(of: #"第.+(?:季|部)$"#, options: .regularExpression) != nil {
+            let grandparent = URL(filePath: path).deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
+            if grandparent != "/" { parent = grandparent }
+        }
+        return [parent, MediaName(filename).episodeMarker].compactMap { $0 }.joined(separator: " ")
     }
     private struct MatchJob: Sendable { let ids: [UUID]; let filename: String }
     nonisolated private static func match(_ job: MatchJob, client: TMDBClient, token: String) async throws -> MatchOutcome {
@@ -409,12 +426,18 @@ actor PosterCache {
         return data
     }
 
+    private var sidecarMemory: [URL: (fetched: Date, data: Data)] = [:]
+    // Sidecar posters ride the rclone bridge; without a memory cache every grid re-appearance refetches.
     private func sidecarData(for url: URL) async throws -> Data {
+        if let cached = sidecarMemory[url], Date().timeIntervalSince(cached.fetched) < 600 { return cached.data }
         if let task = pending[url] { return try await task.value }
         let task = Task { try await Self.readSidecar(url) }
         pending[url] = task
         defer { pending[url] = nil }
-        return try await task.value
+        let data = try await task.value
+        sidecarMemory[url] = (Date(), data)
+        if sidecarMemory.count > 512 { sidecarMemory = Dictionary(uniqueKeysWithValues: sidecarMemory.sorted { $0.value.fetched > $1.value.fetched }.prefix(256).map { ($0.key, $0.value) }) }
+        return data
     }
 
     @concurrent private static func readSidecar(_ url: URL) async throws -> Data {

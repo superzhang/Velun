@@ -5,6 +5,8 @@ import Testing
 @Test func detailResolutionUsesEncodedDimensions() throws {
     let crop = try VideoDimensions.decode(Data(#"{"streams":[{"width":3840,"height":1600}]}"#.utf8))
     #expect(crop?.badge == "4K")
+    #expect(VideoDimensions(width: 2560, height: 1440).badge == "1440p")
+    #expect(VideoDimensions(width: 2560, height: 1080).badge == "1080p")
     #expect(VideoDimensions(width: 1920, height: 800).badge == "1080p")
     #expect(VideoDimensions(width: 1280, height: 536).badge == "720p")
     #expect(VideoDimensions(width: 720, height: 480).badge == "SD")

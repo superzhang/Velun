@@ -78,7 +78,7 @@ struct DiscoveredShare: Identifiable, Sendable, Equatable {
                 guard let address = bytes.bindMemory(to: sockaddr.self).baseAddress else { return nil }
                 var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                 guard getnameinfo(address, socklen_t(data.count), &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
-                return String(cString: hostname)
+                return String(decoding: hostname.prefix(while: { $0 != 0 }).map(UInt8.init), as: UTF8.self)
             }
         }
     }
@@ -150,6 +150,7 @@ struct DiscoveredShare: Identifiable, Sendable, Equatable {
             if [.smb, .webdav].contains(share.kind), let host = share.url.host, nfsTasks[host] == nil, nfsTasks.count < 64 {
                 let generation = self.generation
                 nfsTasks[host] = Task {
+                    defer { self.nfsTasks[host] = nil }
                     async let nfs = NFSDiscovery.probe(host: host)
                     async let jellyfin = JellyfinDiscovery.probe(host: host)
                     if let server = await jellyfin, self.generation == generation, !Task.isCancelled { entries["jellyfin:" + server.id] = server }

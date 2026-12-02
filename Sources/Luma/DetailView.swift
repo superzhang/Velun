@@ -109,11 +109,11 @@ struct DetailView: View {
             loadingEpisodes = true
             defer { loadingEpisodes = false }
             do {
-                let values = try await metadata.client.season(series: info.id, number: currentSeason, token: (try? await KeychainToken.readAsync()) ?? "")
+                let values = try await metadata.client.season(series: info.id, number: currentSeason, token: try await KeychainToken.readAsync())
                 try Task.checkCancellation()
                 episodeInfo = Dictionary(values.map { ($0.episode, $0) }, uniquingKeysWith: { old, _ in old })
             } catch is CancellationError { }
-            catch { message = "单集信息暂不可用，可继续播放本地文件。" }
+            catch { message = "单集信息暂不可用：\(error.localizedDescription)" }
         }
         .onChange(of: displayedItem.id, initial: true) { _, _ in fullOverview = false; selectionChanged(displayedItem) }
         .task(id: group.info?.id) {

@@ -49,7 +49,8 @@ import Observation
         let folder = directory.appending(component: id.uuidString, directoryHint: .isDirectory)
         let destination = folder.appending(component: filename.isEmpty || filename.hasPrefix(".") ? "网络视频" : filename)
         items.insert(Item(id: id, name: name, state: .transferring(nil)), at: 0)
-        tasks[id] = Task {
+        tasks[id] = Task { [weak self] in
+            guard let self else { return }
             defer { tasks[id] = nil; activeKeys.remove(key) }
             do {
                 let source = try await resolve()
@@ -77,8 +78,11 @@ import Observation
     }
 
     func remove(_ item: Item) throws {
+        tasks[item.id]?.cancel()
         if case .ready(let file) = item.state, FileManager.default.fileExists(atPath: file.path) {
             try FileManager.default.trashItem(at: file.deletingLastPathComponent(), resultingItemURL: nil)
+        } else {
+            try? FileManager.default.removeItem(at: directory.appending(component: item.id.uuidString))
         }
         items.removeAll { $0.id == item.id }
     }

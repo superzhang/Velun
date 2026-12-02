@@ -1,5 +1,44 @@
 import SwiftUI
 import AVKit
+import AppKit
+
+struct PlaybackSeekKeys: NSViewRepresentable {
+    let seek: (Double) -> Bool
+
+    func makeNSView(context: Context) -> KeyMonitorView { KeyMonitorView() }
+
+    func updateNSView(_ view: KeyMonitorView, context: Context) { view.seek = seek }
+
+    static func dismantleNSView(_ view: KeyMonitorView, coordinator: ()) { view.stopMonitoring() }
+
+    final class KeyMonitorView: NSView {
+        var seek: (Double) -> Bool = { _ in false }
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, window.isKeyWindow, event.window === window,
+                      window.attachedSheet == nil,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+                else { return event }
+
+                switch event.keyCode {
+                case 123: return self.seek(-10) ? nil : event
+                case 124: return self.seek(10) ? nil : event
+                default: return event
+                }
+            }
+        }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+}
 
 struct PlaybackControls: View {
     let playback: Playback
@@ -56,7 +95,7 @@ struct PlaybackControls: View {
                 }
                 HStack(spacing: 6) {
                     control("backward.end.fill", label: position > 3 ? "从头播放" : "上一集或从头播放", action: playPrevious)
-                    control("gobackward.10", label: "后退 10 秒") { seek(position - 10) }
+                    control("gobackward.10", label: "后退 10 秒") { playback.seek(by: -10) }
                     Button(action: togglePause) {
                         Image(systemName: paused ? "play.fill" : "pause.fill")
                             .font(.system(size: 18, weight: .semibold))
@@ -65,7 +104,7 @@ struct PlaybackControls: View {
                             .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 13))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).keyboardShortcut(.space, modifiers: []).help(paused ? "播放" : "暂停").accessibilityLabel(paused ? "播放" : "暂停")
-                    control("goforward.10", label: "前进 10 秒") { seek(position + 10) }
+                    control("goforward.10", label: "前进 10 秒") { playback.seek(by: 10) }
                     let next = playback.nextEpisode
                     control("forward.end.fill", label: "下一集") { if let next { playback.open(next) } }
                         .disabled(next == nil).opacity(next == nil ? 0.3 : 1)

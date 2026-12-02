@@ -117,7 +117,9 @@ import Testing
     #expect(restored[1].isWatched)
     #expect(!restored[2].isWatched)
     #expect(!restored[3].isWatched)
-    #expect(saved.items.count == 9)
+    // Transferred retired items are pruned; ones still holding unique state remain for future recovery.
+    #expect(saved.items.filter { $0.sourceID == retired }.map(\.sourcePath).sorted() == ["ambiguous.mkv", "overridden.mkv"])
+    #expect(saved.items.count == 7)
     saved.reset(restored[0].id)
     saved.recoverRetiredPlaybackHistory(from: [retired])
     #expect(saved.items.first { $0.id == restored[0].id }?.position == 0)

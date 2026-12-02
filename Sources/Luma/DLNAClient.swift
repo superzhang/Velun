@@ -53,8 +53,12 @@ enum DLNAClient {
                         let relative = parent + MediaServerClient.safeName(name)
                         if node.name == "container", let id = node.attributes["id"] { pending.append((id, relative + "/")); continue }
                         let resources = node.children.filter { $0.name == "res" }
-                        guard let resource = resources.first(where: { $0.attributes["protocolInfo"]?.contains("video/") == true }) ?? (node.child("class")?.text.contains("videoItem") == true ? resources.first : nil),
-                              let url = URL(string: resource.text), ["http", "https"].contains(url.scheme ?? "") else { continue }
+                        let videoResource = resources.first(where: { $0.attributes["protocolInfo"]?.contains("video/") == true })
+                        guard let resource = videoResource ?? (node.child("class")?.text.contains("videoItem") == true ? resources.first : nil) else { continue }
+                        guard let url = Self.resourceURL(resource.text), ["http", "https"].contains(url.scheme ?? "") else {
+                            if videoResource != nil || node.child("class")?.text.contains("videoItem") == true { unreadable += 1 }
+                            continue
+                        }
                         let suffix = url.pathExtension.isEmpty ? "mkv" : url.pathExtension
                         let id = node.attributes["id"] ?? UUID().uuidString
                         let filePath = relative + "." + MediaServerClient.safeName(id) + "." + suffix
@@ -71,6 +75,12 @@ enum DLNAClient {
         return ScanResult(files: files, unreadable: unreadable)
     }
     private static func escape(_ value: String) -> String { value.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;") }
+    // Real DLNA servers emit raw spaces/non-ASCII in <res>; percent-encode before giving up.
+    private static func resourceURL(_ text: String) -> URL? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: raw) { return url }
+        return raw.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "://?#[]@!$&'()*+,;=-._~"))).flatMap { URL(string: $0) }
+    }
 }
 
 private final class RemoteXML: NSObject, XMLParserDelegate {

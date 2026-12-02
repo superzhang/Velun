@@ -17,6 +17,7 @@ import AVFoundation
         let playback = Playback(library: library, sources: sources)
         LumaApplicationDelegate.prepareForTermination = {
             playback.close()
+            playback.preferences.flushOptions()
             await library.flush()
             await RemoteSources.shared.stopAll()
         }

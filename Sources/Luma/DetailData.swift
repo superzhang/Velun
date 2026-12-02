@@ -7,6 +7,7 @@ struct VideoDimensions: Equatable, Sendable, Codable {
         let longest = max(width, height), shortest = min(width, height)
         if longest >= 7000 || shortest >= 4000 { return "8K" }
         if longest >= 3800 || shortest >= 2100 { return "4K" }
+        if shortest >= 1300 { return "1440p" }
         if longest >= 1900 || shortest >= 1000 { return "1080p" }
         if longest >= 1200 || shortest >= 700 { return "720p" }
         return "SD"
@@ -32,7 +33,7 @@ actor VideoProbe {
         if let entry = cache[key], Date().timeIntervalSince(entry.0) < 600 { return entry.1 }
         let url = try await RemoteSourceResolver.resolve(media)
         let result = try await Self.inspectInformation(url)
-        if cache.count > 512 { cache.removeAll(keepingCapacity: true) }
+        if cache.count > 512 { cache = Dictionary(uniqueKeysWithValues: cache.sorted { $0.value.0 > $1.value.0 }.prefix(256).map { ($0.key, $0.value) }) }
         cache[key] = (Date(), result)
         return result
     }

@@ -64,7 +64,7 @@ struct MatchView: View {
             HStack { Text("匹配海报").font(.title2.bold()); Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.cancelAction) }
             Text(media.title).foregroundStyle(.secondary).lineLimit(2)
             HStack {
-                TextField("影片名称", text: $query).accessibilityLabel("影片名称").onSubmit { search() }
+                TextField("影片名称", text: $query).accessibilityLabel("影片名称").onSubmit { if !busy && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.configured { search() } }
                 TextField("年份（可选）", text: $year).frame(width: 110).accessibilityLabel("年份")
                 Picker("类型", selection: $isTV) { Text("电影").tag(false); Text("剧集").tag(true) }.frame(width: 125)
                 Button("搜索") { search() }.disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.configured)
@@ -98,9 +98,10 @@ struct MatchView: View {
         .onDisappear { searchTask?.cancel() }
     }
     private func apply(_ info: MovieInfo) {
+        searchTask?.cancel()
         busy = true
         searchTask = Task {
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }
             do {
                 let token = try await KeychainToken.readAsync()
                 let enriched = try await store.client.details(info, token: token)
@@ -111,9 +112,10 @@ struct MatchView: View {
         }
     }
     private func search() {
+        searchTask?.cancel()
         busy = true; message = ""; results = []
         searchTask = Task {
-            defer { busy = false }
+            defer { if !Task.isCancelled { busy = false } }
             do {
                 let token = try await KeychainToken.readAsync()
                 let found = try await store.client.search(title: query.trimmingCharacters(in: .whitespacesAndNewlines), year: year, isTV: isTV, token: token)

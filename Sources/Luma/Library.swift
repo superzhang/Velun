@@ -105,6 +105,7 @@ struct SavedLibrary: Codable, Sendable {
     @ObservationIgnored private var itemIndex: [UUID: Int] = [:]
     private(set) var referencedSourceIDs: Set<UUID> = []
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
+    @ObservationIgnored private var lastPositionPersist = Date.distantPast
     @ObservationIgnored private let backgroundSaving: Bool
     @ObservationIgnored private let writer: LibraryWriter
     @ObservationIgnored private var groupCache: [MediaGroup]?
@@ -335,6 +336,7 @@ struct SavedLibrary: Codable, Sendable {
             destinations[key, default: []].append(index)
         }
         var changed: Set<UUID> = []
+        var transferred: Set<UUID> = []
         for (key, indices) in destinations {
             guard indices.count == 1, let index = indices.first, let old = history[key],
                   items[index].recoveredRetiredHistory != true, items[index].lastPlayed == nil,
@@ -345,10 +347,22 @@ struct SavedLibrary: Codable, Sendable {
             items[index].watched = old.isWatched
             items[index].recoveredRetiredHistory = true
             changed.insert(items[index].id)
+            transferred.insert(old.id)
         }
-        guard !changed.isEmpty else { return }
+        // Retired items only exist for history recovery; drop those that no longer hold unique state.
+        let pruned = items.contains { item in
+            item.sourceID.map(retiredSources.contains) == true && (transferred.contains(item.id) || !item.hasPersonalState)
+        }
+        if pruned {
+            items.removeAll { item in
+                guard item.sourceID.map(retiredSources.contains) == true else { return false }
+                return transferred.contains(item.id) || !item.hasPersonalState
+            }
+        }
+        guard !changed.isEmpty || pruned else { return }
+        if pruned { rebuildItemIndex(); structureRevision += 1 }
         refreshGroups(for: changed)
-        save(invalidateGroups: false)
+        save(invalidateGroups: pruned)
     }
     func update(_ id: UUID, position: Double, duration: Double) {
         guard let index = itemIndex[id], position.isFinite, duration.isFinite else { return }
@@ -357,6 +371,11 @@ struct SavedLibrary: Codable, Sendable {
         items[index].duration = max(0, duration)
         items[index].lastPlayed = Date()
         refreshGroup(for: id)
+        // Position ticks arrive every 3 s; keep memory current but persist at most every 30 s
+        // (close/quit paths flush the final state).
+        let now = Date()
+        guard now.timeIntervalSince(lastPositionPersist) >= 30 else { return }
+        lastPositionPersist = now
         save(invalidateGroups: false)
     }
     func setFavorite(_ ids: [UUID], to value: Bool) {
@@ -368,7 +387,12 @@ struct SavedLibrary: Codable, Sendable {
         guard let i = itemIndex[id] else { return }
         items[i].favorite.toggle(); refreshGroup(for: id); save(invalidateGroups: false)
     }
-    func remove(_ id: UUID) { items.removeAll { $0.id == id }; rebuildItemIndex(); structureRevision += 1; save() }
+    func remove(_ id: UUID) { remove(Set([id])) }
+    func remove(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        items.removeAll { ids.contains($0.id) }
+        rebuildItemIndex(); structureRevision += 1; save()
+    }
     func replacements(for original: Media) -> [Media] {
         guard let id = original.sourceID else { return [] }
         return items.filter {

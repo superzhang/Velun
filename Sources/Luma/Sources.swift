@@ -14,6 +14,7 @@ struct LibrarySource: Codable, Identifiable, Sendable {
     var smbBrowseOnly: Bool?
     var smbFolderFavorite: Bool?
     var smbCredentialOwnerID: UUID?
+    var fileFavorite: Bool?
     var credentialID: UUID { smbCredentialOwnerID ?? id }
     var isMediaSource: Bool { smbBrowseOnly != true && smbFolderFavorite != false }
     var kind: SourceKind { connectionKind ?? (isSMB ? .smb : .nfs) }
@@ -155,6 +156,7 @@ enum SourceScanIssue: Equatable {
     private var records: [LibrarySource] = []
     var sources: [LibrarySource] { records.filter(\.isMediaSource) }
     var starredSMBFolders: [LibrarySource] { sources.filter { $0.directSMB == true } }
+    var fileFavorites: [LibrarySource] { sources.filter { $0.directSMB == true || $0.fileFavorite == true } }
     var smbBrowserSources: [LibrarySource] {
         var byServer: [URL: LibrarySource] = [:]
         for record in records where record.directSMB == true {
@@ -199,6 +201,12 @@ enum SourceScanIssue: Equatable {
         let host = source.url.host ?? source.name
         if let port = SMBClient.serverURL(source.url).port { return "\(host):\(port)" }
         return host
+    }
+
+    func toggleFileFavorite(_ id: UUID) {
+        guard let index = records.firstIndex(where: { $0.id == id && $0.isMediaSource && $0.directSMB != true }) else { return }
+        records[index].fileFavorite = records[index].fileFavorite == true ? nil : true
+        save()
     }
 
     func smbBrowserSource(at url: URL) -> LibrarySource? {
@@ -363,6 +371,11 @@ enum SourceScanIssue: Equatable {
                         recordsChanged = true
                     }
                     let result = scan.result
+                    guard result.files.allSatisfy({ file in
+                        file.url.scheme != "luma-source" || file.url.host.flatMap(UUID.init(uuidString:)) == source.id
+                    }) else {
+                        throw SourceWorker.failure("扫描结果与来源不一致，请重新扫描此来源。")
+                    }
                     nfoCaches[source.id] = result.nfoCache.map { (records[index].connectionRevision, $0) }
                     changes.merge(library.importSource(source.id, files: result.files, complete: source.isFileShare && result.unreadable == 0))
                     inspected += result.files.count
@@ -409,18 +422,18 @@ enum SourceScanIssue: Equatable {
                     try Task.checkCancellation()
                     let batch = Array(ready[start..<min(start + concurrentLimit, ready.count)])
                     status = "正在扫描 " + batch.map(\.source.name).joined(separator: "、") + "…"
-                    let outcomes = await withTaskGroup(of: (Int, Result<ScannedSource, any Error>).self) { group in
+                    let outcomes = await withTaskGroup(of: (Int, ScanJob, Result<ScannedSource, any Error>).self) { group in
                         for (index, job) in batch.enumerated() {
                             group.addTask {
-                                do { return (index, .success(try await job.run())) }
-                                catch { return (index, .failure(error)) }
+                                do { return (index, job, .success(try await job.run())) }
+                                catch { return (index, job, .failure(error)) }
                             }
                         }
-                        var outcomes: [(Int, Result<ScannedSource, any Error>)] = []
+                        var outcomes: [(Int, ScanJob, Result<ScannedSource, any Error>)] = []
                         for await outcome in group { outcomes.append(outcome) }
                         return outcomes.sorted { $0.0 < $1.0 }
                     }
-                    for (index, outcome) in outcomes { try apply(outcome, for: batch[index]) }
+                    for (_, job, outcome) in outcomes { try apply(outcome, for: job) }
                 }
                 for job in requireMount {
                     try Task.checkCancellation()

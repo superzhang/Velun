@@ -19,6 +19,7 @@ struct SourcesView: View {
     var initialSourceID: UUID?
     var filter = ""
     var backToFiles: (() -> Void)?
+    var clearFileFilter: (() -> Void)?
     var playQueue: (([Media], Bool, Bool) -> Void)?
     @AppStorage("files.listMode") private var filesInList = false
     @AppStorage("files.descendingNames") private var descendingFileNames = false
@@ -41,8 +42,21 @@ struct SourcesView: View {
     @State private var editGeneration = UUID()
     @State private var smbURL: URL?
     @State private var smbRequestedURL: URL?
+    @State private var savedPath = ""
     @State private var smbConnection: LibrarySource?
     @State private var smbCredentials: SourceCredentials?
+    @State private var smbIndexCache = SMBIndexCache()
+    @State private var smbArtworkCache = SMBArtworkCache()
+
+    // Reference-type holders keep the per-render work off hot paths without mutating view state.
+    private final class SMBIndexCache {
+        var key: (revision: Int, path: String, roots: [UUID])?
+        var items: [String: Media] = [:]
+    }
+    private final class SMBArtworkCache {
+        var key: (revision: Int, path: String, roots: [UUID])?
+        var index: [String: FileDirectoryArtwork] = [:]
+    }
     @State private var smbFolders: [FileDirectoryEntry] = []
     @State private var selectedSMBEntries: [String: String] = [:]
     @State private var smbTask: Task<Void, Never>?
@@ -63,6 +77,35 @@ struct SourcesView: View {
     }
     private var selectedSource: LibrarySource? {
         if case .saved(let id) = route { return store.sources.first { $0.id == id } }; return nil
+    }
+    private var savedPathComponents: [String] { savedPath.split(separator: "/").map(String.init) }
+
+    private var smbPathComponents: [String] {
+        guard let current = smbRequestedURL ?? smbURL, let root = smbConnection?.url else { return [] }
+        let rootComponents = SMBClient.pathComponents(root)
+        let currentComponents = SMBClient.pathComponents(current)
+        guard currentComponents.starts(with: rootComponents) else { return [] }
+        return currentComponents.dropFirst(rootComponents.count).map(String.init)
+    }
+
+    private func goToSMBDirectory(_ url: URL) {
+        clearFileFilter?()
+        browseSMB(url)
+    }
+
+    @ViewBuilder private var directoryBreadcrumbs: some View {
+        if route == .smbBrowse, let connection = smbConnection {
+            FileBreadcrumbs(root: connection.smbBrowseOnly == true ? store.smbBrowserName(connection) : connection.url.lastPathComponent,
+                            components: smbPathComponents) { depth in
+                let target = smbPathComponents.prefix(depth).reduce(connection.url) { $0.appending(component: $1) }
+                goToSMBDirectory(target)
+            }
+            .disabled(smbLoading || smbCredentials == nil)
+        } else {
+            FileBreadcrumbs(root: title, components: savedPathComponents) { depth in
+                savedPath = savedPathComponents.prefix(depth).joined(separator: "/")
+            }
+        }
     }
     private var title: String {
         switch route {
@@ -87,13 +130,29 @@ struct SourcesView: View {
                 if let backToFiles {
                     HStack(spacing: 12) {
                         Button {
-                            if let smbParent, smbCredentials != nil { browseSMB(smbParent) }
+                            if let smbParent, smbCredentials != nil { goToSMBDirectory(smbParent) }
+                            else if !savedPath.isEmpty {
+                                savedPath = savedPathComponents.dropLast().joined(separator: "/")
+                            }
                             else { backToFiles() }
                         } label: {
                             Image(systemName: "chevron.left").frame(width: 32, height: 32).contentShape(Rectangle())
-                        }.buttonStyle(SidebarButtonStyle()).accessibilityLabel("返回")
-                        Text(title).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                        }.buttonStyle(SidebarButtonStyle()).accessibilityLabel("返回上一级")
+                        directoryBreadcrumbs
                         Spacer()
+                        if route == .smbBrowse, let url = smbURL, smbRequestedURL == url,
+                           !SMBClient.pathComponents(url).isEmpty {
+                            folderStar(url, name: url.lastPathComponent)
+                        } else if let source = selectedSource, savedPath.isEmpty {
+                            Button {
+                                store.toggleFileFavorite(source.id)
+                            } label: {
+                                Image(systemName: source.fileFavorite == true ? "star.fill" : "star")
+                                    .foregroundStyle(LumaTheme.navigationAccent)
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel(source.fileFavorite == true ? "取消收藏位置" : "收藏此位置")
+                        }
                         FileLayoutButton(listMode: $filesInList)
                         Menu {
                             if let directory = smbDirectoryKey, let selected = selectedSMBEntries[directory],
@@ -106,17 +165,12 @@ struct SourcesView: View {
                                 Text("升序").tag(false)
                                 Text("降序").tag(true)
                             }
-                            if let url = smbURL {
+                            if smbURL != nil, smbRequestedURL == smbURL, playQueue != nil,
+                               smbFolders.contains(where: { !$0.isDirectory }) {
                                 Divider()
-                                if playQueue != nil, smbFolders.contains(where: { !$0.isDirectory }) {
-                                    Button("播放当前目录") { playSMBDirectory() }.disabled(smbLoading || preparingPlayback)
-                                    Button("循环播放") { playSMBDirectory(loop: true) }.disabled(smbLoading || preparingPlayback)
-                                    Button("随机播放") { playSMBDirectory(shuffled: true) }.disabled(smbLoading || preparingPlayback)
-                                    Divider()
-                                }
-                                Button(store.smbFolder(at: url)?.isMediaSource == true ? "取消收藏此文件夹" : "收藏此文件夹") {
-                                    toggleSMBFolder(url)
-                                }.disabled(smbLoading || smbCredentials == nil)
+                                Button("播放当前目录") { playSMBDirectory() }.disabled(smbLoading || preparingPlayback)
+                                Button("循环播放") { playSMBDirectory(loop: true) }.disabled(smbLoading || preparingPlayback)
+                                Button("随机播放") { playSMBDirectory(shuffled: true) }.disabled(smbLoading || preparingPlayback)
                             }
                         } label: { Image(systemName: "ellipsis.circle").font(.system(size: 18)) }
                             .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("目录更多操作")
@@ -125,42 +179,53 @@ struct SourcesView: View {
                     panelHeader
                 }
                 Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        switch route {
-                        case .add: catalog
-                        case .directURL: directURLPage
-                        case .downloads:
-                            OfflineDownloadsPage(downloads: downloads) { url in
-                                openMedia(Media(url: url, title: url.lastPathComponent))
-                            }
-                        case .imported: importedPage
-                        case .connection: connectionPage
-                        case .smbBrowse: smbBrowser
-                        case .saved:
-                            if let source = selectedSource {
-                                SavedSourceFileBrowser(source: source, library: library, filter: filter, play: openMedia, download: downloadMedia,
-                                                       listMode: !embedded || filesInList, descendingNames: embedded && descendingFileNames,
-                                                       usesSelection: embedded)
-                                    .id(source.id)
-                                if !embedded {
-                                    DisclosureGroup("共享设置") { savedPage(source).padding(.top, 12) }
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 24) {
+                            switch route {
+                            case .add: catalog
+                            case .directURL: directURLPage
+                            case .downloads:
+                                OfflineDownloadsPage(downloads: downloads) { url in
+                                    openMedia(Media(url: url, title: url.lastPathComponent))
                                 }
-                            } else {
-                                ContentUnavailableView("找不到此来源", systemImage: "folder.badge.questionmark")
+                            case .imported: importedPage
+                            case .connection: connectionPage
+                            case .smbBrowse: smbBrowser
+                            case .saved:
+                                if let source = selectedSource {
+                                    SavedSourceFileBrowser(source: source, library: library, filter: filter, play: openMedia, download: downloadMedia,
+                                                           listMode: !embedded || filesInList, descendingNames: embedded && descendingFileNames,
+                                                           usesSelection: embedded, path: $savedPath)
+                                        .id(source.id)
+                                    if !embedded {
+                                        DisclosureGroup("共享设置") { savedPage(source).padding(.top, 12) }
+                                    }
+                                } else {
+                                    ContentUnavailableView("找不到此来源", systemImage: "folder.badge.questionmark")
+                                }
                             }
+                            if route != .smbBrowse, let inputError { sourceError(inputError) }
+                        }.padding(.horizontal, 28).padding(.vertical, 20).frame(maxWidth: embedded ? .infinity : 720).frame(maxWidth: .infinity)
+                            .background(alignment: .top) { Color.clear.frame(height: 1).id("directoryTop").accessibilityHidden(true) }
+                    }.id(route)
+                        .onChange(of: smbRequestedURL) { _, _ in scroll.scrollTo("directoryTop", anchor: .top) }
+                        .onChange(of: savedPath) { _, _ in
+                            clearFileFilter?()
+                            scroll.scrollTo("directoryTop", anchor: .top)
                         }
-                        if route != .smbBrowse, let inputError { sourceError(inputError) }
-                    }.padding(.horizontal, 28).padding(.vertical, 20).frame(maxWidth: embedded ? .infinity : 720).frame(maxWidth: .infinity)
-                }.id(route)
+                }
                 if store.busy || !store.status.isEmpty || store.error != nil { statusBar }
             }.frame(maxWidth: .infinity).background(LumaTheme.canvas)
         }.frame(width: embedded ? nil : 1000, height: embedded ? nil : 700)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(LumaTheme.sidebar).tint(LumaTheme.navigationAccent)
-            .confirmationDialog("移除“\(removal?.name ?? "")”的来源配置？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), titleVisibility: .visible) {
-                Button("移除来源", role: .destructive) { if let removal { store.remove(removal) }; removal = nil; reset(); route = .add }
-            } message: { Text("原文件、海报和本机观看进度会保留。") }
+            .alert("移除已保存的共享？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { source in
+                Button("取消", role: .cancel) {}
+                Button("移除共享", role: .destructive) { removeSavedShare(source) }
+            } message: { source in
+                Text(removalMessage(for: source))
+            }
             .task {
                 openInitialPage()
                 if !embedded, let capacity = try? URL.applicationSupportDirectory
@@ -200,7 +265,8 @@ struct SourcesView: View {
 
     private func openInitialPage() {
         if let initialSourceID {
-            if let source = store.sources.first(where: { $0.id == initialSourceID }) { openSavedFolder(source) }
+            if let source = store.sources.first(where: { $0.id == initialSourceID })
+                ?? store.smbBrowserSources.first(where: { $0.id == initialSourceID }) { openSavedFolder(source) }
             else { route = .saved(initialSourceID) }
             return
         }
@@ -244,6 +310,11 @@ struct SourcesView: View {
                                 Button { edit(source) } label: { Image(systemName: "pencil").frame(width: 40, height: 44).contentShape(Rectangle()) }
                                     .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("编辑 \(title)").disabled(store.busy || loadingCredentials)
                             }
+                            Button { removal = source } label: {
+                                Image(systemName: "trash").frame(width: 40, height: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .help("移除共享").accessibilityLabel("移除共享 \(title)").disabled(store.busy)
                         }.background(selected ? LumaTheme.ink.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }.padding(.horizontal, 12)
@@ -254,6 +325,27 @@ struct SourcesView: View {
             }
         }.frame(width: 258).background(LumaTheme.sidebar)
     }
+    private func removalMessage(for source: LibrarySource) -> String {
+        var address = URLComponents(url: source.url, resolvingAgainstBaseURL: false)
+        address?.user = nil
+        address?.password = nil
+        address?.query = nil
+        address?.fragment = nil
+        let location = source.url.isFileURL ? source.url.path : address?.string ?? ""
+        let name = source.directSMB == true ? store.smbBrowserName(source) : source.name
+        return "\(name)\n\(location)\n\n会移除 Velun 中的共享配置。原文件、海报和本机观看进度会保留。"
+    }
+
+    private func removeSavedShare(_ source: LibrarySource) {
+        guard !store.busy else { return }
+        store.remove(source)
+        if route == .saved(source.id) || smbConnection?.id == source.id || editing?.id == source.id {
+            reset()
+            if let backToFiles { backToFiles() }
+            else { route = .add }
+        }
+    }
+
     private func sidebarSection(_ title: String) -> some View {
         Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
             .padding(.horizontal, 14).padding(.top, 18).padding(.bottom, 4)
@@ -342,13 +434,12 @@ struct SourcesView: View {
     }
     private var smbBrowser: some View {
         let current = smbURL ?? smbRequestedURL
-        let visibleEntries = smbFolders.filter { filter.isEmpty || $0.name.localizedStandardContains(filter) }.sorted {
+        let currentEntries = smbRequestedURL == smbURL ? smbFolders : []
+        let visibleEntries = currentEntries.filter { filter.isEmpty || $0.name.localizedStandardContains(filter) }.sorted {
             if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
             return FileNameOrder.compare($0.name, $1.name, descending: embedded && descendingFileNames)
         }
-        let artwork = (embedded && !filesInList && !visibleEntries.isEmpty)
-            ? FileDirectoryArtwork.index(groups: library.groupedItems, directories: indexedSMBPaths())
-            : [:]
+        let artwork = (embedded && !filesInList) ? indexedSMBArtwork(entries: visibleEntries) : [:]
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 if !embedded, let smbParent {
@@ -358,11 +449,13 @@ struct SourcesView: View {
                         Label("上一级", systemImage: "chevron.left")
                     }.disabled(smbLoading || smbCredentials == nil)
                 }
-                let path = current.map { SMBClient.pathComponents($0).joined(separator: " / ") } ?? ""
-                Text(path.isEmpty ? "共享目录" : path)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if !embedded {
+                    let path = current.map { SMBClient.pathComponents($0).joined(separator: " / ") } ?? ""
+                    Text(path.isEmpty ? "共享目录" : path)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 Spacer()
                 if smbLoading { ProgressView().controlSize(.small).accessibilityLabel("正在读取目录") }
                 else if let url = smbRequestedURL {
@@ -403,8 +496,8 @@ struct SourcesView: View {
                         if entry.isDirectory {
                             FileBrowserCard(title: entry.name, icon: "folder",
                                             favorite: store.smbFolder(at: entry.url)?.isMediaSource == true,
-                                            activation: smbActivation(for: entry), portrait: true, artwork: artwork[entry.name]) {
-                                selectSMBEntry(entry)
+                                            portrait: true, artwork: artwork[entry.name]) {
+                                openSMBEntry(entry)
                             }.contextMenu {
                                 Button("打开") { openSMBEntry(entry) }
                                 folderBookmarkAction(entry.url)
@@ -436,8 +529,7 @@ struct SourcesView: View {
     private func smbFolderRow(_ folder: FileDirectoryEntry) -> some View {
         HStack(spacing: 0) {
             FileBrowserRow(title: folder.name, icon: "folder", opensFolder: true,
-                           action: { if embedded { selectSMBEntry(folder) } else { browseSMB(folder.url) } },
-                           activation: embedded ? smbActivation(for: folder) : nil)
+                           action: { openSMBEntry(folder) })
                 .disabled(smbLoading)
             if !embedded { folderStar(folder.url, name: folder.name) }
         }.contextMenu {
@@ -476,9 +568,11 @@ struct SourcesView: View {
 
     private func openSMBEntry(_ entry: FileDirectoryEntry) {
         guard !smbLoading, !preparingPlayback else { return }
-        if embedded { selectSMBEntry(entry) }
-        if entry.isDirectory { browseSMB(entry.url) }
-        else { playSMB(entry) }
+        if entry.isDirectory { goToSMBDirectory(entry.url) }
+        else {
+            if embedded { selectSMBEntry(entry) }
+            playSMB(entry)
+        }
     }
 
     private func folderStar(_ url: URL, name: String) -> some View {
@@ -594,9 +688,11 @@ struct SourcesView: View {
     private func info(_ title: String, _ value: String) -> some View { field(title) { Text(value).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.vertical, 12); Spacer(minLength: 0) } }
     private func reset() {
         smbTask?.cancel(); smbTask = nil; smbLoading = false
+        savedPath = ""
         playbackTask?.cancel(); playbackTask = nil; preparingPlayback = false
         smbURL = nil; smbRequestedURL = nil; smbFolders = []; selectedSMBEntries = [:]; smbConnection = nil; smbCredentials = nil
         name = ""; address = ""; username = ""; password = ""; token = ""; userID = ""
+        knownHosts = URL.homeDirectory.appending(path: ".ssh/known_hosts").path
         originalCredentials = nil; editing = nil; inputError = nil; addressFocused = false
         editGeneration = UUID(); loadingCredentials = false
     }
@@ -828,25 +924,43 @@ struct SourcesView: View {
         guard let smbURL, let connection = smbConnection else { return [:] }
         let server = SMBClient.serverURL(connection.url)
         let directory = SMBClient.pathComponents(smbURL)
-        var paths: [UUID: [Substring]] = [:]
-        for source in store.starredSMBFolders where SMBClient.serverURL(source.url) == server {
-            let root = SMBClient.pathComponents(source.url)
-            if directory.starts(with: root) {
-                paths[source.id] = Array(directory.dropFirst(root.count))
+        // Nested starred roots would bind the same file twice; keep only the deepest matching root.
+        let roots = store.starredSMBFolders.filter { SMBClient.serverURL($0.url) == server && directory.starts(with: SMBClient.pathComponents($0.url)) }
+        let kept = roots.filter { root in
+            !roots.contains { other in
+                other.id != root.id && SMBClient.pathComponents(other.url).count > SMBClient.pathComponents(root.url).count && SMBClient.pathComponents(other.url).starts(with: SMBClient.pathComponents(root.url))
             }
+        }
+        var paths: [UUID: [Substring]] = [:]
+        for source in kept {
+            let root = SMBClient.pathComponents(source.url)
+            paths[source.id] = Array(directory.dropFirst(root.count))
         }
         return paths
     }
 
+    private var smbCacheRoots: [UUID] { store.starredSMBFolders.map(\.id).sorted() }
     private func indexedSMBDirectory() -> [String: Media] {
+        let key = (revision: library.revision, path: smbURL?.absoluteString ?? "", roots: smbCacheRoots)
+        if smbIndexCache.key?.revision == key.revision, smbIndexCache.key?.path == key.path, smbIndexCache.key?.roots == key.roots { return smbIndexCache.items }
         let paths = indexedSMBPaths().mapValues { $0.isEmpty ? "" : $0.joined(separator: "/") + "/" }
-        return Dictionary(library.items.compactMap { item -> (String, Media)? in
+        smbIndexCache.items = Dictionary(library.items.compactMap { item -> (String, Media)? in
             guard item.sourceMissing != true, let prefix = item.sourceID.flatMap({ paths[$0] }),
                   item.sourcePath.hasPrefix(prefix) else { return nil }
             let filename = item.sourcePath.dropFirst(prefix.count)
             guard !filename.contains("/") else { return nil }
             return (String(filename), item)
         }, uniquingKeysWith: { first, _ in first })
+        smbIndexCache.key = key
+        return smbIndexCache.items
+    }
+    private func indexedSMBArtwork(entries: [FileDirectoryEntry]) -> [String: FileDirectoryArtwork] {
+        let key = (revision: library.revision, path: smbURL?.absoluteString ?? "", roots: smbCacheRoots)
+        if smbArtworkCache.key?.revision == key.revision, smbArtworkCache.key?.path == key.path, smbArtworkCache.key?.roots == key.roots { return smbArtworkCache.index }
+        guard !entries.isEmpty else { return [:] }
+        smbArtworkCache.index = FileDirectoryArtwork.index(groups: library.groupedItems, directories: indexedSMBPaths())
+        smbArtworkCache.key = key
+        return smbArtworkCache.index
     }
     private func chooseKnownHosts() {
         let panel = NSOpenPanel(); panel.showsHiddenFiles = true; panel.allowsMultipleSelection = false

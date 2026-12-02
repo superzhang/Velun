@@ -161,7 +161,7 @@ struct SavedSourceFileBrowser: View {
     var listMode = true
     var descendingNames = false
     var usesSelection = false
-    @State private var path = ""
+    @Binding var path: String
     @State private var refresh = 0
     @State private var location: URL?
     @State private var entries: [FileDirectoryEntry] = []
@@ -169,16 +169,41 @@ struct SavedSourceFileBrowser: View {
     @State private var loading = true
     @State private var error: String?
     @State private var selectedEntries: [String: URL] = [:]
+    @State private var indexCache = SourceIndexCache()
+    @State private var artworkCache = ArtworkIndexCache()
+
+    // Reference-type holders keep the per-render work off hot paths without mutating view state.
+    private final class SourceIndexCache {
+        var key: (revision: Int, source: UUID)?
+        var items: [String: Media] = [:]
+    }
+    private final class ArtworkIndexCache {
+        var key: (revision: Int, path: String)?
+        var index: [String: FileDirectoryArtwork] = [:]
+    }
 
     private var usesIndex: Bool { !source.isFileShare }
     private var indexedItems: [String: Media] {
-        Dictionary(library.items.lazy.filter { $0.sourceID == source.id && $0.sourceMissing != true }
-            .map { ($0.sourcePath, $0) }, uniquingKeysWith: { first, _ in first })
+        let key = (revision: library.revision, source: source.id)
+        if indexCache.key?.revision != key.revision || indexCache.key?.source != key.source {
+            indexCache.items = Dictionary(library.items.lazy.filter { $0.sourceID == source.id && $0.sourceMissing != true }
+                .map { ($0.sourcePath, $0) }, uniquingKeysWith: { first, _ in first })
+            indexCache.key = key
+        }
+        return indexCache.items
+    }
+    private func artworkIndex(for path: String) -> [String: FileDirectoryArtwork] {
+        let key = (revision: library.revision, path: path)
+        if artworkCache.key?.revision != key.revision || artworkCache.key?.path != key.path {
+            artworkCache.index = FileDirectoryArtwork.index(groups: library.groupedItems, directories: [source.id: path.split(separator: "/")])
+            artworkCache.key = key
+        }
+        return artworkCache.index
     }
 
     var body: some View {
         let indexed = indexedItems
-        let artwork = listMode ? [:] : FileDirectoryArtwork.index(groups: library.groupedItems, directories: [source.id: path.split(separator: "/")])
+        let artwork = listMode ? [:] : artworkIndex(for: path)
         let visible = (usesIndex ? indexedEntries(indexed) : listedPath == path ? entries : []).filter {
             filter.isEmpty || $0.name.localizedStandardContains(filter)
         }.sorted {
@@ -187,13 +212,15 @@ struct SavedSourceFileBrowser: View {
         }
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                if !path.isEmpty {
+                if !usesSelection, !path.isEmpty {
                     Button {
                         path = path.split(separator: "/").dropLast().joined(separator: "/")
                     } label: { Label("上一级", systemImage: "chevron.left") }
                         .disabled(loading)
                 }
-                Text(path.isEmpty ? "共享目录" : path).lineLimit(1).truncationMode(.middle)
+                if !usesSelection {
+                    Text(path.isEmpty ? "共享目录" : path).lineLimit(1).truncationMode(.middle)
+                }
                 Spacer()
                 if loading && !usesIndex { ProgressView().controlSize(.small) }
                 else if !usesIndex {
@@ -212,8 +239,7 @@ struct SavedSourceFileBrowser: View {
                             let relative = path.isEmpty ? entry.name : path + "/" + entry.name
                             if entry.isDirectory {
                                 FileBrowserRow(title: entry.name, icon: "folder", opensFolder: true,
-                                               action: click(entry, open: { path = relative }),
-                                               activation: activation(entry, open: { path = relative }))
+                                               action: { path = relative })
                                     .contextMenu { Button("打开") { path = relative } }
                             } else {
                                 let item = media(entry, relative: relative, indexed: indexed[relative])
@@ -231,10 +257,8 @@ struct SavedSourceFileBrowser: View {
                         ForEach(visible) { entry in
                             let relative = path.isEmpty ? entry.name : path + "/" + entry.name
                             if entry.isDirectory {
-                                FileBrowserCard(title: entry.name, icon: "folder",
-                                                activation: activation(entry, open: { path = relative }) ?? FileItemActivation(),
-                                                portrait: true, artwork: artwork[entry.name],
-                                                action: click(entry, open: { path = relative }))
+                                FileBrowserCard(title: entry.name, icon: "folder", portrait: true,
+                                                artwork: artwork[entry.name], action: { path = relative })
                                     .contextMenu { Button("打开") { path = relative } }
                             } else {
                                 let item = media(entry, relative: relative, indexed: indexed[relative])
@@ -320,6 +344,7 @@ struct SavedSourceFileBrowser: View {
             entries = result
             listedPath = path
         } catch is CancellationError {} catch {
+            if !source.isRemote && !source.url.isFileURL { location = nil }
             if !Task.isCancelled && path == self.path && refresh == self.refresh { self.error = error.localizedDescription }
         }
     }
@@ -457,37 +482,34 @@ struct FileBrowserCard: View {
     }
 }
 
-struct FileFavoritesPage: View {
+struct FileFoldersPage: View {
     let folders: [LibrarySource]
     let filter: String
     let listMode: Bool
     let descendingNames: Bool
-    @Binding var selectedFolderID: UUID?
     let open: (LibrarySource) -> Void
+    let toggleFavorite: (LibrarySource) -> Void
     let addSource: () -> Void
 
     var body: some View {
-        let visible = folders.filter {
-            filter.isEmpty || $0.url.lastPathComponent.localizedStandardContains(filter)
-        }.sorted { FileNameOrder.compare($0.url.lastPathComponent, $1.url.lastPathComponent, descending: descendingNames) }
+        let visible = folders.filter { filter.isEmpty || $0.name.localizedStandardContains(filter) }
+            .sorted { FileNameOrder.compare($0.name, $1.name, descending: descendingNames) }
 
         if visible.isEmpty {
             ContentUnavailableView {
-                Label(filter.isEmpty ? "还没有收藏的文件夹" : "没有匹配的文件夹", systemImage: filter.isEmpty ? "folder.badge.plus" : "magnifyingglass")
-            } description: {
-                if filter.isEmpty { Text("在共享中点星收藏文件夹，即可从这里打开。") }
+                Label(filter.isEmpty ? "还没有添加文件夹" : "没有匹配的文件夹",
+                      systemImage: filter.isEmpty ? "folder.badge.plus" : "magnifyingglass")
             } actions: {
-                if filter.isEmpty { Button("新增文件来源", action: addSource).controlSize(.large) }
+                if filter.isEmpty { Button("新增文件来源", action: addSource) }
             }
         } else {
             ScrollView {
                 if listMode {
                     LazyVStack(spacing: 0) {
                         ForEach(visible) { folder in
-                            let item = activation(for: folder)
-                            FileBrowserRow(title: folder.url.lastPathComponent, icon: "star", opensFolder: true,
-                                           action: { selectedFolderID = folder.id }, activation: item)
-                                .contextMenu { Button("打开") { open(folder) } }
+                            FileBrowserRow(title: folder.name, icon: isFavorite(folder) ? "star" : "folder",
+                                           opensFolder: true, action: { open(folder) })
+                                .contextMenu { folderActions(folder) }
                             Divider().padding(.leading, 16)
                         }
                     }
@@ -497,9 +519,9 @@ struct FileFavoritesPage: View {
                 } else {
                     FileBrowserGrid {
                         ForEach(visible) { folder in
-                            FileBrowserCard(title: folder.url.lastPathComponent, icon: "folder", favorite: true, activation: activation(for: folder)) {
-                                selectedFolderID = folder.id
-                            }.contextMenu { Button("打开") { open(folder) } }
+                            FileBrowserCard(title: folder.name, icon: "folder", favorite: isFavorite(folder)) {
+                                open(folder)
+                            }.contextMenu { folderActions(folder) }
                         }
                     }.padding(28)
                 }
@@ -507,7 +529,64 @@ struct FileFavoritesPage: View {
         }
     }
 
-    private func activation(for folder: LibrarySource) -> FileItemActivation {
-        FileItemActivation(isSelected: selectedFolderID == folder.id) { open(folder) }
+    private func isFavorite(_ source: LibrarySource) -> Bool {
+        source.directSMB == true || source.fileFavorite == true
+    }
+
+    @ViewBuilder private func folderActions(_ source: LibrarySource) -> some View {
+        Button("打开") { open(source) }
+        if source.directSMB != true {
+            Button(isFavorite(source) ? "取消收藏" : "收藏文件夹") { toggleFavorite(source) }
+        }
+    }
+}
+
+struct FileBreadcrumbs: View {
+    let root: String
+    let components: [String]
+    let navigate: (Int) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
+                if !components.isEmpty {
+                    link(root, depth: 0)
+                    ForEach(components.dropLast().indices, id: \.self) { index in
+                        separator
+                        link(components[index], depth: index + 1)
+                    }
+                    separator
+                }
+                current
+            }.fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 8) {
+                if !components.isEmpty {
+                    Menu {
+                        Button(root) { navigate(0) }
+                        ForEach(components.dropLast().indices, id: \.self) { index in
+                            Button(components[index]) { navigate(index + 1) }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("上层文件夹")
+                    separator
+                }
+                current
+            }
+        }
+    }
+
+    private var current: some View {
+        Text(components.last ?? root).font(.headline)
+            .lineLimit(1).truncationMode(.middle)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var separator: some View {
+        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
+            .foregroundStyle(.tertiary).accessibilityHidden(true)
+    }
+
+    private func link(_ title: String, depth: Int) -> some View {
+        Button(title) { navigate(depth) }.buttonStyle(.plain).foregroundStyle(.secondary)
     }
 }

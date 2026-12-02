@@ -34,7 +34,6 @@ struct RootView: View {
     @State private var homeExpanded = false
     @State private var libraryExpanded = false
     @State private var filesExpanded = false
-    @State private var selectedFileFolderID: UUID?
     @State private var sourcePanel: SourcePanelOpening?
     @State private var showTMDB = false
     @State private var matching: Media?
@@ -107,6 +106,7 @@ struct RootView: View {
                     } else if let fileSourceID {
                         SourcesView(store: sources, library: library, metadata: metadata, play: playback.open,
                                     initialSourceID: fileSourceID, filter: search, backToFiles: { navigate(.files) },
+                                    clearFileFilter: { search = "" },
                                     playQueue: playback.playQueue)
                             .id(fileSourceID)
                     } else {
@@ -212,8 +212,8 @@ struct RootView: View {
                     }
                     sidebarHeader("文件", icon: "folder", destination: .files, expanded: $filesExpanded)
                     if filesExpanded {
-                        ForEach(sources.starredSMBFolders) { source in
-                            nav(source.url.lastPathComponent, icon: "folder", target: .source(source.id), indented: true)
+                        ForEach(sources.fileFavorites) { source in
+                            nav(source.name, icon: "folder", target: .source(source.id), indented: true)
                         }
                     }
                 }.padding(.horizontal, 12)
@@ -261,7 +261,6 @@ struct RootView: View {
     }
     private func navigate(_ target: Destination) {
         destination = target
-        if case .source(let id) = target { selectedFileFolderID = id }
         returnsToLibraryOverview = false
         pages.removeAll()
         search = ""
@@ -354,22 +353,19 @@ struct RootView: View {
         }
     }
     private var filesHome: some View {
-        VStack(spacing: 0) {
+        let folders = sources.sources.filter { $0.isFileShare || $0.fileFavorite == true }
+        return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("文件").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 FileLayoutButton(listMode: $filesInList)
                 Menu {
-                    if let selected = sources.starredSMBFolders.first(where: { $0.id == selectedFileFolderID }),
-                       search.isEmpty || selected.url.lastPathComponent.localizedStandardContains(search) {
-                        Button("打开所选文件夹") { navigate(.source(selected.id)) }
-                        Divider()
-                    }
                     Picker("按名称排序", selection: $descendingFileNames) {
                         Text("升序").tag(false)
                         Text("降序").tag(true)
                     }
                     Divider()
+                    Button("已保存的共享") { sourcePanel = .savedShares }
                     Button("通过直接 URL") { sourcePanel = .directURL }
                     Button("下载") { sourcePanel = .downloads }
                     Button("本地视频与链接") { sourcePanel = .imported }
@@ -382,10 +378,10 @@ struct RootView: View {
                 }.buttonStyle(.borderedProminent).tint(LumaTheme.navigationAccent).controlSize(.large)
             }.padding(.horizontal, 24).frame(height: 56)
             Divider().opacity(0.45)
-            FileFavoritesPage(folders: sources.starredSMBFolders, filter: search, listMode: filesInList,
-                              descendingNames: descendingFileNames, selectedFolderID: $selectedFileFolderID,
-                              open: { navigate(.source($0.id)) },
-                              addSource: { sourcePanel = .add })
+            FileFoldersPage(folders: folders, filter: search, listMode: filesInList,
+                            descendingNames: descendingFileNames, open: { navigate(.source($0.id)) },
+                            toggleFavorite: { sources.toggleFileFavorite($0.id) },
+                            addSource: { sourcePanel = .add })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(background)
     }
@@ -533,7 +529,7 @@ struct RootView: View {
         Button("编辑影片信息 / 海报…") { matching = group.representative }
         if let reveal = finderAction(group.representative) { Button("在 Finder 中显示", action: reveal) }
         Divider()
-        Button("从媒体库移除", role: .destructive) { for item in group.items { library.remove(item.id) } }
+        Button("从媒体库移除", role: .destructive) { library.remove(Set(group.items.map(\.id))) }
     }
     private func finderAction(_ media: Media) -> (() -> Void)? {
         let source = sources.sources.first { $0.id == media.sourceID }

@@ -135,8 +135,18 @@ struct MediaGroup: Identifiable, Sendable {
             ?? playable[0]
         if let template { searchIndex = template.searchIndex }
         else {
-            let searchable = items.flatMap { [$0.title, $0.localMetadata?.episode?.title].compactMap { $0 } }
-            searchIndex = Self.searchKey(([title] + searchable).joined(separator: "\n"))
+            // Search has to match what the user sees in Finder. Titles here come from TMDB and may
+            // only carry the original-language name (MobLand) while the NAS folder holds the
+            // localized one (黑帮领地), so index the folder names and original titles as well.
+            var terms = [knownTitle ?? info?.title ?? items[0].title, info?.originalTitle, nfo?.originalTitle, episode?.showTitle]
+            for item in items {
+                terms.append(item.title)
+                terms.append(item.localMetadata?.episode?.title)
+                if let path = item.relativePath ?? item.remotePath {
+                    terms.append(contentsOf: path.split(separator: "/").dropLast().map(String.init))
+                }
+            }
+            searchIndex = Self.searchKey(Self.searchTerms(terms.compactMap { $0 }).joined(separator: "\n"))
         }
     }
 
@@ -155,6 +165,16 @@ struct MediaGroup: Identifiable, Sendable {
     }
     static func searchKey(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+    /// Folds and de-duplicates search terms so per-episode folder names do not repeat.
+    private static func searchTerms(_ values: [String]) -> [String] {
+        var seen: Set<String> = []; var result: [String] = []
+        for value in values {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(searchKey(trimmed)).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
     static func make(_ items: [Media]) -> [Self] {
         var order: [String] = []

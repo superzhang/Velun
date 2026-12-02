@@ -20,8 +20,13 @@ if [[ -z "${LUMA_MPV_PREFIX:-}" ]]; then
     bash scripts/build-mpv.sh
     export LUMA_MPV_PREFIX="$PWD/.build/velun-mpv"
 fi
-swift build -c release
-BIN_DIR="$(swift build -c release --show-bin-path)"
+# Nested sandbox-exec fails when the build already runs inside a sandbox (agent/CI shells).
+SWIFT_FLAGS=(-c release)
+if [[ "${LUMA_SWIFT_NO_SANDBOX:-0}" == "1" ]]; then
+    SWIFT_FLAGS+=(--disable-sandbox)
+fi
+swift build "${SWIFT_FLAGS[@]}"
+BIN_DIR="$(swift build "${SWIFT_FLAGS[@]}" --show-bin-path)"
 APP="${LUMA_APP_OUTPUT:-../Velun.app}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Velun" "$APP/Contents/MacOS/Velun"

@@ -670,20 +670,7 @@ struct PlaybackView: View {
                     .onHover { overTopControls = $0 }
                 Spacer()
             }.opacity(controlsVisible ? 1 : 0).allowsHitTesting(controlsVisible).accessibilityHidden(!controlsVisible)
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    if playback.activeIntro != nil {
-                        Button { playback.skipIntro() } label: { Label(playback.activeIntro?.source == "章节标记" ? "跳过片头" : "跳过重复片段", systemImage: "forward.end.fill") }
-                            .buttonStyle(.borderedProminent).tint(.white.opacity(0.22)).help(playback.activeIntro?.source ?? "")
-                    }
-                    if playback.activeCredits != nil, playback.nextEpisode != nil {
-                        Button { playback.playNextFromCredits() } label: { Label("下一集", systemImage: "play.fill") }
-                            .buttonStyle(.borderedProminent).tint(.white.opacity(0.22)).help(playback.activeCredits?.source ?? "")
-                    }
-                }.controlSize(.large).padding(.horizontal, 34).padding(.bottom, controlsVisible ? 112 : 38)
-            }
+            PlaybackSkipOverlay(playback: playback, controlsVisible: controlsVisible)
             if let engine = playback.mpv {
                 if engine.loading && engine.error == nil { loading("正在缓冲…") }
                 if let error = engine.error { failure(error) }
@@ -734,6 +721,33 @@ struct PlaybackView: View {
     private func failure(_ text: String) -> some View {
         ContentUnavailableView { Label("暂时无法播放", systemImage: "exclamationmark.triangle") } description: { Text(text) } actions: {
             Button("返回媒体库") { playback.close() }
+        }
+    }
+}
+
+/// The skip buttons read `activeIntro` / `activeCredits`, which depend on the playhead. Keeping those
+/// reads here stops PlaybackView from observing the position, so the player tree (surface, controls,
+/// top bar) is not rebuilt on every decoded frame.
+private struct PlaybackSkipOverlay: View {
+    let playback: Playback
+    let controlsVisible: Bool
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                if let intro = playback.activeIntro {
+                    Button { playback.skipIntro() } label: {
+                        Label(intro.source == "章节标记" ? "跳过片头" : "跳过重复片段", systemImage: "forward.end.fill")
+                    }
+                    .buttonStyle(.borderedProminent).tint(.white.opacity(0.22)).help(intro.source)
+                }
+                if let credits = playback.activeCredits, playback.nextEpisode != nil {
+                    Button { playback.playNextFromCredits() } label: { Label("下一集", systemImage: "play.fill") }
+                        .buttonStyle(.borderedProminent).tint(.white.opacity(0.22)).help(credits.source)
+                }
+            }.controlSize(.large).padding(.horizontal, 34).padding(.bottom, controlsVisible ? 112 : 38)
         }
     }
 }

@@ -2,21 +2,6 @@ import Foundation
 import Testing
 @testable import Luma
 
-private func makeTestClip(rate: Int = 25, seconds: Int = 3) throws -> URL? {
-    let ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].first { FileManager.default.isExecutableFile(atPath: $0) }
-    guard let ffmpeg else { return nil }
-    let video = URL.temporaryDirectory.appending(path: "luma-render-gate-\(UUID().uuidString).mp4")
-    let encoder = Process()
-    encoder.executableURL = URL(filePath: ffmpeg)
-    encoder.arguments = ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=\(rate)",
-                         "-t", "\(seconds)", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", video.path]
-    encoder.standardOutput = FileHandle.nullDevice
-    encoder.standardError = FileHandle.nullDevice
-    try encoder.run(); encoder.waitUntilExit()
-    guard encoder.terminationStatus == 0 else { return nil }
-    return video
-}
-
 /// The player only asks the surface to redraw when mpv reports a new frame. That decision is made on
 /// the main thread from an atomic flag raised by mpv's render update callback, so this checks the
 /// callback actually fires for a playing video – a silent flag would freeze the picture.

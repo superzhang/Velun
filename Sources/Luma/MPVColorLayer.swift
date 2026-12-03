@@ -12,6 +12,9 @@ final class MPVGLResources: @unchecked Sendable {
     private var renderer: UnsafeMutableRawPointer?
     private var frameFlag: UnsafeMutableRawPointer?
     private var resourcesReleased = false
+    /// Number of times CA asked for a frame. Exposed so a test can prove the surface still draws
+    /// when it is only marked as needing display (the view no longer forces `displayIfNeeded`).
+    private(set) var drawCount = 0
     init?(handle: UnsafeMutableRawPointer, reshapeDolbyVision: Bool) {
         let profile = reshapeDolbyVision ? kCGLOGLPVersion_GL4_Core : kCGLOGLPVersion_3_2_Core
         let base: [CGLPixelFormatAttribute] = [kCGLPFAOpenGLProfile, CGLPixelFormatAttribute(rawValue: UInt32(profile.rawValue)), kCGLPFAAccelerated]
@@ -51,6 +54,7 @@ final class MPVGLResources: @unchecked Sendable {
     func draw() {
         lock.lock(); defer { lock.unlock() }
         guard let renderer else { return }
+        drawCount += 1
         CGLLockContext(context); defer { CGLUnlockContext(context) }
         let previous = CGLGetCurrentContext(); CGLSetCurrentContext(context); defer { CGLSetCurrentContext(previous) }
         var framebuffer: GLint = 0

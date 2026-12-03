@@ -109,10 +109,16 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
         }
         let code = luma_load(handle, url.isFileURL ? url.path : url.absoluteString, resume)
         if code < 0 { error = "无法打开视频（\(code)）。"; loading = false; return }
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in Task { @MainActor in self?.poll() } }
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            // The timer already fires on the main run loop; hopping through a Task would only add
+            // an allocation and a frame of latency per tick.
+            guard let self, Thread.isMainThread else { return }
+            MainActor.assumeIsolated { self.poll() }
+        }
         self.timer = timer; RunLoop.main.add(timer, forMode: .common)
     }
-    private func poll() {
+    // Internal so tests can drain events without depending on the run loop.
+    func poll() {
         guard let handle else { return }
         for _ in 0..<100 {
             var value = 0.0; var message: UnsafePointer<CChar>?
@@ -125,7 +131,10 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
                 restoreTracks()
                 if !restoredSubtitle, requestedSubtitle == "auto" { autoSelectSidecar() }
             case 2: error = message.map { String(cString: $0) } ?? "视频解码失败"; loading = false
-            case 3: if value.isFinite { position = max(0, value); refreshTicks = 12; surface?.needsDisplay = true }
+            // mpv reports time-pos once per decoded frame, so asking for a redraw here would keep the
+            // 60 Hz timer busy for the whole film and defeat the frame flag below. Seeks request their
+            // own redraws (see seek()), and playing content is driven by mpv's update callback.
+            case 3: if value.isFinite { position = max(0, value) }
             case 4: if value.isFinite { duration = max(0, value) }
             case 5: paused = value != 0
             case 6: loading = value != 0
@@ -141,12 +150,16 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
             case 17: if value.isFinite { videoHeight = Int(value) }
             case 18: hardwareDecoder = message.map { String(cString: $0) } ?? ""
             case 19: settingsError = "此设置未能生效：" + (message.map { String(cString: $0) } ?? "播放器未接受设置")
+            case 26: settingsError = "操作未生效：" + (message.map { String(cString: $0) } ?? "播放器未接受该操作")
             case 20: videoTransfer = message.map { String(cString: $0) } ?? ""; surface?.updateHDROutput()
             case 21: videoPrimaries = message.map { String(cString: $0) } ?? ""; surface?.updateHDROutput()
             case 22: audioCodec = message.map { String(cString: $0) } ?? ""
             case 23: outputChannels = message.map { String(cString: $0) } ?? ""
             case 24: outputAudioFormat = message.map { String(cString: $0) } ?? ""
             case 25: dolbyVisionProfile = Int(value)
+            // End of file without an error. eof-reached already covers keep-open playback, but a
+            // stream the server closes early only surfaces here.
+            case 8: ended = true
             case 10: ended = value != 0
             default: break
             }
@@ -291,7 +304,17 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
         if let second { _ = luma_command(handle, name, value, second) } else { _ = luma_command(handle, name, value, nil) }
     }
     func togglePause() { set("pause", paused ? "no" : "yes") }
-    func seek(_ seconds: Double) { command("seek", String(max(0, seconds)), "absolute+exact") }
+    /// A paused player has no frame callback to redraw from, so seeks ask for a short burst of
+    /// redraws themselves instead of relying on the time-pos event.
+    func seek(_ seconds: Double) {
+        refreshTicks = 12
+        command("seek", String(max(0, seconds)), "absolute+exact")
+    }
+    func seek(by seconds: Double) {
+        guard seconds.isFinite else { return }
+        refreshTicks = 12
+        command("seek", String(seconds), "relative+exact")
+    }
     func addSubtitle() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = false
         panel.allowedContentTypes = ["srt", "ass", "ssa", "vtt", "sub", "sup"].compactMap { UTType(filenameExtension: $0) }
@@ -358,7 +381,10 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     func prepareOpenGL() {
         guard !started else { return }; started = true
         engine.start()
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in Task { @MainActor in self?.refreshFrame() } }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            guard let self, Thread.isMainThread else { return }
+            MainActor.assumeIsolated { self.refreshFrame() }
+        }
         self.timer = timer; RunLoop.main.add(timer, forMode: .common)
     }
     func updateHDROutput() {
@@ -393,7 +419,9 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     }
     private func presentFrame() {
         lastFrameDraw = CACurrentMediaTime()
-        videoLayer.setNeedsDisplay(); videoLayer.displayIfNeeded()
+        // Marking the layer is enough: CAOpenGLLayer draws during the next commit. Forcing
+        // displayIfNeeded() here would run a full-screen 4K GL pass inline on the main thread.
+        videoLayer.setNeedsDisplay()
     }
     override var acceptsFirstResponder: Bool { true }
     override func mouseDown(with event: NSEvent) {

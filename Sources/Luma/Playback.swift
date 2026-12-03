@@ -135,7 +135,7 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
         guard seconds.isFinite, !loading, error == nil else { return false }
         if let mpv {
             guard mpv.error == nil, mpv.duration > 0 else { return false }
-            mpv.command("seek", String(seconds), "relative+exact")
+            mpv.seek(by: seconds)
         } else {
             guard let item = player.currentItem, item.status == .readyToPlay else { return false }
             let position = player.currentTime().seconds
@@ -321,6 +321,8 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
                         self.preferences.options.muted = value
                     }
                 }
+                // Checked late: a superseded open must not leave a progress timer behind.
+                try Task.checkCancellation()
                 timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
                     Task { @MainActor in self?.saveProgress() }
                 }
@@ -549,7 +551,7 @@ struct PlayerTrackChoice: Identifiable { let id: Int; let title: String }
         saveProgress(); directHistory.flush(); Task { await library.flush() }; completedDirectFileID = nil; timer?.invalidate(); timer = nil
         mpv?.stop(); mpv = nil
         status = nil; volumeStatus = nil; muteStatus = nil; player.pause(); player.replaceCurrentItem(with: nil)
-        media = nil; error = nil; loading = false; technicalInfo = nil; resolvedPlaybackURL = nil
+        media = nil; error = nil; loading = false
         nativeAudio = []; nativeSubtitles = []; audioGroup = nil; subtitleGroup = nil
         nativeAudioID = -1; nativeSubtitleID = -1
     }

@@ -73,7 +73,11 @@ int luma_event(void *p,double *number,const char **error) {
         if(end->reason==MPV_END_FILE_REASON_ERROR) { *error=mpv_error_string(end->error); return 2; }
         return 8;
     }
-    if((e->event_id==MPV_EVENT_COMMAND_REPLY || e->event_id==MPV_EVENT_SET_PROPERTY_REPLY) && e->error<0) { *error=mpv_error_string(e->error); return 19; }
+    if(e->error<0 && (e->event_id==MPV_EVENT_COMMAND_REPLY || e->event_id==MPV_EVENT_SET_PROPERTY_REPLY)) {
+        *error=mpv_error_string(e->error);
+        // Distinct codes so the UI can tell a rejected setting from a failed command (seek, sub-add).
+        return e->event_id==MPV_EVENT_SET_PROPERTY_REPLY ? 19 : 26;
+    }
     if(e->event_id==MPV_EVENT_PROPERTY_CHANGE) {
         mpv_event_property *v=e->data;
         if((e->reply_userdata==7 || e->reply_userdata==14) && v->format==MPV_FORMAT_NODE && v->data) { *error=(const char *)v->data; return (int)e->reply_userdata; }
@@ -110,8 +114,6 @@ int luma_render(void *render,int width,int height,int floating_point,int framebu
     return (flags & MPV_RENDER_UPDATE_FRAME) ? 1 : 0;
 }
 void luma_render_free(void *render) { if(render) mpv_render_context_free(render); }
-
-int luma_render_needs_frame(void *render) { return (mpv_render_context_update(render) & MPV_RENDER_UPDATE_FRAME) != 0; }
 
 // mpv may only be queried from the render thread, but the view has to decide whether to draw from
 // the main thread. The update callback is thread-safe, so it just raises a flag the view can peek at.

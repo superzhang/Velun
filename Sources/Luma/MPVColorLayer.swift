@@ -22,11 +22,21 @@ final class MPVGLResources: @unchecked Sendable {
             guard CGLChoosePixelFormat(attributes, &format, &count) == kCGLNoError else { return nil }
             return format
         }
-        let high = choose(true)
-        guard let format = high ?? choose(false) else { return nil }
-        var created: CGLContextObj?
-        guard CGLCreateContext(format, nil, &created) == kCGLNoError, let created else { CGLDestroyPixelFormat(format); return nil }
-        pixelFormat = format; context = created; floating = high != nil
+        // Prefer the 16-bit float surface for HDR/EDR, but fall back to 8-bit when either the pixel
+        // format or its context is unavailable instead of failing to render at all.
+        var chosenFormat: CGLPixelFormatObj?
+        var chosenContext: CGLContextObj?
+        var isFloating = false
+        for wantsFloat in [true, false] {
+            guard let candidate = choose(wantsFloat) else { continue }
+            var created: CGLContextObj?
+            if CGLCreateContext(candidate, nil, &created) == kCGLNoError, let created {
+                chosenFormat = candidate; chosenContext = created; isFloating = wantsFloat; break
+            }
+            CGLDestroyPixelFormat(candidate)
+        }
+        guard let format = chosenFormat, let created = chosenContext else { return nil }
+        pixelFormat = format; context = created; floating = isFloating
         let previous = CGLGetCurrentContext(); CGLSetCurrentContext(created)
         renderer = luma_render_create(handle, reshapeDolbyVision ? 1 : 0)
         if let renderer, let flag = luma_frame_flag_create() {
@@ -54,6 +64,8 @@ final class MPVGLResources: @unchecked Sendable {
     /// Whether mpv says a new frame is waiting. Reads an atomic flag raised by mpv's update callback,
     /// so it is safe from the main thread; rendering a 4K surface on every display refresh would
     /// otherwise cost a full-screen GPU pass per vsync on 24 fps content.
+    /// Must stay on the main thread: the flag pointer is freed by `shutdown()` without the lock,
+    /// because only the view (main thread) calls either of them.
     func hasNewFrame() -> Bool {
         guard let frameFlag else { return true }
         return luma_frame_flag_take(frameFlag) != 0

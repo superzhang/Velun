@@ -61,7 +61,8 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
     private var didLoadFile = false
     private var restoredAudio = false
     private var restoredSubtitle = false
-    var volume = UserDefaults.standard.object(forKey: "playback.volume") as? Double ?? 100
+    // Mirrors PlayerOptions.volume, which stays the single source of truth for the level.
+    var volume = 100.0
     var error: String?
     private(set) var handle: UnsafeMutableRawPointer?
     weak var surface: MPVSurfaceView?
@@ -75,6 +76,7 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
          headless: Bool = false, reshapeDolbyVision: Bool = false,
          memoryChanged: @escaping (EnhancedPlaybackMemory) -> Void = { _ in }) {
         self.url = url; self.resume = resume; initialOptions = options; initialPaused = paused
+        volume = options.volume
         self.memory = memory
         self.memoryChanged = memoryChanged
         self.reshapeDolbyVision = reshapeDolbyVision
@@ -295,7 +297,7 @@ struct MPVChapter: Identifiable { let id: Int; let title: String; let time: Doub
         refreshTicks = 12
         if name == "aid" { selectedAudio = value }
         if name == "sid" { requestedSubtitle = value; selectedSubtitle = value }
-        if name == "volume", let number = Double(value) { volume = number; UserDefaults.standard.set(number, forKey: "playback.volume") }
+        if name == "volume", let number = Double(value) { volume = number }
         if name == "pause" { paused = value == "yes" }
         if let handle { _ = luma_set(handle, name, value) }
     }

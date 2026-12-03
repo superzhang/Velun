@@ -47,10 +47,8 @@ struct PlaybackControls: View {
     let extraControls: PlaybackExtraControls
     let settings: (Int) -> Void
     let interaction: (Bool) -> Void
-    @State private var scrub = 0.0
     @State private var seeking = false
     @State private var menuTracking = false
-    @State private var showRemaining = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var engine: MPVEngine? { playback.mpv }
     private var player: AVPlayer { playback.player }
@@ -94,7 +92,7 @@ struct PlaybackControls: View {
                     .background(.white.opacity(0.08), in: Capsule())
                 }
                 HStack(spacing: 6) {
-                    control("backward.end.fill", label: position > 3 ? "从头播放" : "上一集或从头播放", action: playPrevious)
+                    control("backward.end.fill", label: "上一集 / 从头播放", action: playPrevious)
                     control("gobackward.10", label: "后退 10 秒") { playback.seek(by: -10) }
                     Button(action: togglePause) {
                         Image(systemName: paused ? "play.fill" : "pause.fill")
@@ -111,21 +109,10 @@ struct PlaybackControls: View {
                 }
                 .disabled(!ready)
             }.shadow(color: .black.opacity(0.55), radius: 2, y: 1)
-            HStack(spacing: 10) {
-                Text(time(seeking ? scrub : position)).frame(width: 62, alignment: .leading).accessibilityLabel("已播放 \(time(seeking ? scrub : position))")
-                Slider(value: Binding(get: { seeking ? scrub : position }, set: { value in
-                    scrub = value
-                    if !seeking { seek(value) }
-                }), in: 0...max(duration, 1), onEditingChanged: { editing in
-                    if editing { scrub = position }
-                    seeking = editing
-                    if !editing { seek(scrub) }
-                }).disabled(duration <= 0).accessibilityLabel("播放进度").frame(height: 30)
-                Button { showRemaining.toggle() } label: {
-                    Text((showRemaining ? "−" : "") + time(showRemaining ? max(0, duration - (seeking ? scrub : position)) : duration)).frame(width: 65, height: 30, alignment: .trailing).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("切换剩余时间 / 总时长").accessibilityLabel(showRemaining ? "剩余时间" : "总时长")
-            }.font(.system(size: 11, design: .monospaced)).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
+            // Position ticks at the source frame rate. Keeping that read inside the row stops the
+            // whole bar – including the menu entries rebuilt for the gear menu – from updating
+            // 24 times a second.
+            PlaybackProgressRow(engine: engine, player: player, duration: duration, seeking: $seeking, seek: seek)
         }
         .padding(.horizontal, 17)
         .padding(.vertical, 6)
@@ -192,11 +179,6 @@ struct PlaybackControls: View {
             .separator, .action("播放设置…") { settings(0) }
         ]
     }
-    private func time(_ seconds: Double) -> String {
-        let value = seconds.isFinite ? Int(max(0, min(seconds, 359_999))) : 0
-        return value >= 3600 ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) : String(format: "%02d:%02d", value / 60, value % 60)
-    }
-
     private var nativeMenuEntries: [PlayerMenuEntry] {
         let subtitles: [PlayerMenuEntry] = [
             .action("无", selected: playback.nativeSubtitleID == -1) { playback.selectNativeSubtitle(-1) },
@@ -217,5 +199,44 @@ struct PlaybackControls: View {
             .submenu("声音增强", [.action("切换增强播放器以启用…") { playback.useEnhancedPlayer() }]),
             .separator, .action("播放设置…") { settings(0) }
         ]
+    }
+}
+
+/// Owns the position read so the rest of the bar is not rebuilt at the source frame rate.
+private struct PlaybackProgressRow: View {
+    let engine: MPVEngine?
+    let player: AVPlayer
+    let duration: Double
+    @Binding var seeking: Bool
+    let seek: (Double) -> Void
+    @State private var scrub = 0.0
+    @State private var showRemaining = true
+
+    private var position: Double { engine?.position ?? player.currentTime().seconds }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(time(seeking ? scrub : position)).frame(width: 62, alignment: .leading)
+                .accessibilityLabel("已播放 \(time(seeking ? scrub : position))")
+            Slider(value: Binding(get: { seeking ? scrub : position }, set: { value in
+                scrub = value
+                if !seeking { seek(value) }
+            }), in: 0...max(duration, 1), onEditingChanged: { editing in
+                if editing { scrub = position }
+                seeking = editing
+                if !editing { seek(scrub) }
+            }).disabled(duration <= 0).accessibilityLabel("播放进度").frame(height: 30)
+            Button { showRemaining.toggle() } label: {
+                Text((showRemaining ? "−" : "") + time(showRemaining ? max(0, duration - (seeking ? scrub : position)) : duration))
+                    .frame(width: 65, height: 30, alignment: .trailing).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("切换剩余时间 / 总时长").accessibilityLabel(showRemaining ? "剩余时间" : "总时长")
+        }
+        .font(.system(size: 11, design: .monospaced)).foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
+    }
+
+    private func time(_ seconds: Double) -> String {
+        let value = seconds.isFinite ? Int(max(0, min(seconds, 359_999))) : 0
+        return value >= 3600 ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) : String(format: "%02d:%02d", value / 60, value % 60)
     }
 }
